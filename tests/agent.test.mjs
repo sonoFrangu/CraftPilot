@@ -76,3 +76,70 @@ test("reports an unknown endpoint as JSON instead of HTML", async () => {
   assert.equal(response.status, 404);
   assert.deepEqual(await response.json(), { error: "Endpoint non trovato" });
 });
+
+/** Reads named SSE events off the stream until `wanted` have arrived or time runs out. */
+async function collectEvents(url, wanted, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const response = await fetch(url, { signal: controller.signal, headers: { Accept: "text/event-stream" } });
+  const events = [];
+  let buffer = "";
+  try {
+    for await (const chunk of response.body) {
+      buffer += Buffer.from(chunk).toString("utf8");
+      let split;
+      while ((split = buffer.indexOf("\n\n")) !== -1) {
+        const frame = buffer.slice(0, split);
+        buffer = buffer.slice(split + 2);
+        const name = frame.match(/^event: (.+)$/m)?.[1];
+        const data = frame.match(/^data: (.+)$/m)?.[1];
+        if (name && data) events.push({ name, data: JSON.parse(data) });
+      }
+      if (events.length >= wanted) break;
+    }
+  } catch (error) {
+    if (error.name !== "AbortError") throw error;
+  } finally {
+    clearTimeout(timer);
+    controller.abort();
+  }
+  return events;
+}
+
+test("the event stream announces itself as text/event-stream", async () => {
+  const controller = new AbortController();
+  const response = await fetch(new URL("/api/events", agent.url), { signal: controller.signal });
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type"), /text\/event-stream/);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  controller.abort();
+});
+
+test("the first frame is a snapshot carrying the log backlog", async () => {
+  const [first] = await collectEvents(new URL("/api/events", agent.url), 1);
+  assert.equal(first.name, "snapshot");
+  assert.equal(first.data.connected, true);
+  assert.ok(Array.isArray(first.data.logs), "lo snapshot deve includere i log");
+});
+
+test("periodic status frames leave the log backlog out", async () => {
+  const events = await collectEvents(new URL("/api/events", agent.url), 2);
+  const status = events.find((event) => event.name === "status");
+  assert.ok(status, "atteso almeno un frame di status dopo lo snapshot");
+  assert.equal(status.data.logs, undefined, "i frame periodici non devono trasportare i log");
+  assert.equal(status.data.connected, true);
+});
+
+test("the stream does not keep close() from resolving", async () => {
+  // A live SSE socket would otherwise hold server.close() open forever.
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "craftpilot-sse-"));
+  const extra = await startAgent({ dataDir: dir, staticDir: STATIC_DIR });
+  const controller = new AbortController();
+  await fetch(new URL("/api/events", extra.url), { signal: controller.signal });
+  await Promise.race([
+    extra.close(),
+    new Promise((_, reject) => setTimeout(() => reject(new Error("close() non ha risolto entro 5s")), 5000)),
+  ]);
+  controller.abort();
+  await fs.rm(dir, { recursive: true, force: true });
+});

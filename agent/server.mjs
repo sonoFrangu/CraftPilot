@@ -45,8 +45,12 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
     // eslint-disable-next-line no-control-regex
     const clean = String(line).replace(/\x1B\[[0-?]*[ -/]*[@-~]/g, "").trimEnd();
     if (!clean) return;
-    logs.push({ id: Date.now() + Math.random(), time: new Date().toISOString(), stream, line: clean });
+    const entry = { id: Date.now() + Math.random(), time: new Date().toISOString(), stream, line: clean };
+    logs.push(entry);
     if (logs.length > MAX_LOGS) logs.splice(0, logs.length - MAX_LOGS);
+    // Push straight to any open dashboard so the console is live rather than
+    // waiting for the next poll.
+    queueLog(entry);
     const joined = clean.match(/:\s+([A-Za-z0-9_]{3,16}) joined the game/);
     const left = clean.match(/:\s+([A-Za-z0-9_]{3,16}) left the game/);
     if (joined) knownPlayers.set(joined[1], { name: joined[1], online: true, lastSeen: new Date().toISOString() });
@@ -778,6 +782,108 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
     res.end(req.method === "HEAD" ? undefined : data);
   }
 
+  // --------------------------------------------------------------- live events
+
+  async function buildStatus({ includeLogs = false } = {}) {
+    const [config, metrics, players, java, backups, plugins, playit] = await Promise.all([
+      getConfig(), processMetrics(), playerData(), javaInfo(), listBackups(), installedPlugins(), playitInfo(),
+    ]);
+    const status = {
+      connected: true,
+      installed: Boolean(config?.installed),
+      running: Boolean(minecraft),
+      pid: minecraft?.pid || null,
+      uptime: startedAt ? Date.now() - startedAt : 0,
+      config, metrics, players,
+      online: players.filter((player) => player.online).length,
+      installProgress, java,
+      localAddresses: localAddresses(),
+      backups, plugins,
+      tunnel: { ...tunnelState, process: Boolean(tunnelProcess) },
+      playit,
+    };
+    // Only the first frame carries the backlog; afterwards new lines are pushed
+    // on their own, which is what keeps the periodic payload small.
+    if (includeLogs) status.logs = logs.slice(-180);
+    return status;
+  }
+
+  const eventClients = new Set();
+  let statusTimer = null;
+  let pendingLogs = [];
+  let logFlushTimer = null;
+
+  function writeEvent(res, event, data) {
+    res.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  }
+
+  function broadcast(event, data) {
+    for (const client of eventClients) {
+      try { writeEvent(client, event, data); } catch { eventClients.delete(client); }
+    }
+  }
+
+  /** Minecraft emits log lines in bursts while booting; coalesce them into one frame. */
+  function queueLog(entry) {
+    if (!eventClients.size) return;
+    pendingLogs.push(entry);
+    if (logFlushTimer) return;
+    logFlushTimer = setTimeout(() => {
+      logFlushTimer = null;
+      const batch = pendingLogs;
+      pendingLogs = [];
+      if (batch.length) broadcast("log", batch);
+    }, 120);
+    logFlushTimer.unref?.();
+  }
+
+  async function pushStatus() {
+    if (!eventClients.size) return;
+    try { broadcast("status", await buildStatus()); } catch {}
+  }
+
+  // The timer only runs while someone is listening, so a closed window costs nothing.
+  function startStatusTimer() {
+    if (statusTimer) return;
+    statusTimer = setInterval(pushStatus, 2000);
+    statusTimer.unref?.();
+  }
+
+  function stopStatusTimer() {
+    if (!statusTimer) return;
+    clearInterval(statusTimer);
+    statusTimer = null;
+  }
+
+  async function openEventStream(req, res) {
+    res.writeHead(200, {
+      "Content-Type": "text/event-stream; charset=utf-8",
+      "Cache-Control": "no-store",
+      Connection: "keep-alive",
+    });
+    res.write(": connesso\n\n");
+    eventClients.add(res);
+    startStatusTimer();
+
+    const heartbeat = setInterval(() => { try { res.write(": ping\n\n"); } catch {} }, 15_000);
+    heartbeat.unref?.();
+
+    const stop = () => {
+      clearInterval(heartbeat);
+      eventClients.delete(res);
+      if (!eventClients.size) stopStatusTimer();
+    };
+    req.on("close", stop);
+    req.on("error", stop);
+
+    // Headers are already sent, so a failure here has to be reported in-band.
+    try {
+      writeEvent(res, "snapshot", await buildStatus({ includeLogs: true }));
+    } catch (error) {
+      writeEvent(res, "fault", { error: error.message });
+    }
+  }
+
   // -------------------------------------------------------------------- router
 
   async function handleApi(req, res, url) {
@@ -787,25 +893,9 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
       return send(res, 200, { latest: manifest.latest.release, versions: releases });
     }
     if (req.method === "GET" && url.pathname === "/api/status") {
-      const [config, metrics, players, java, backups, plugins, playit] = await Promise.all([
-        getConfig(), processMetrics(), playerData(), javaInfo(), listBackups(), installedPlugins(), playitInfo(),
-      ]);
-      return send(res, 200, {
-        connected: true,
-        installed: Boolean(config?.installed),
-        running: Boolean(minecraft),
-        pid: minecraft?.pid || null,
-        uptime: startedAt ? Date.now() - startedAt : 0,
-        config, metrics, players,
-        online: players.filter((player) => player.online).length,
-        installProgress, java,
-        localAddresses: localAddresses(),
-        logs: logs.slice(-180),
-        backups, plugins,
-        tunnel: { ...tunnelState, process: Boolean(tunnelProcess) },
-        playit,
-      });
+      return send(res, 200, await buildStatus({ includeLogs: true }));
     }
+    if (req.method === "GET" && url.pathname === "/api/events") return openEventStream(req, res);
     if (req.method === "GET" && url.pathname === "/api/servers") return send(res, 200, { servers: await listServers() });
     if (req.method === "GET" && url.pathname === "/api/files") return send(res, 200, await listServerFiles(url.searchParams.get("path") || ""));
     if (req.method === "GET" && url.pathname === "/api/server-icon") return serveServerIcon(res);
@@ -880,6 +970,12 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
       await waitForExit(10_000);
     }
     stopTunnel();
+    stopStatusTimer();
+    // An open event stream keeps the socket alive, so server.close() would hang.
+    for (const client of eventClients) {
+      try { client.end(); } catch {}
+    }
+    eventClients.clear();
     await new Promise((resolve) => server.close(resolve));
   }
 

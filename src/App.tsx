@@ -14,6 +14,11 @@ import {
 // Same origin as the agent that serves this bundle, so no host or port is hard-coded.
 const API = "/api";
 
+/** Matches the agent's own ring buffer, so scrollback survives a reconnect. */
+const MAX_CLIENT_LOGS = 600;
+
+type Connection = "connecting" | "live" | "lost";
+
 type Player = { name: string; online: boolean; operator: boolean; whitelisted: boolean; role: string; lastSeen?: string };
 type InventoryItem = { slot: number; id: string; count: number };
 type PlayerInspection = { name: string; health: number; maxHealth: number; hunger: number; maxHunger: number; xpLevel: number; inventory: InventoryItem[] };
@@ -468,6 +473,7 @@ export default function App() {
   const [page, setPage] = useState("overview");
   const [loading, setLoading] = useState(true);
   const [sidebar, setSidebar] = useState(false);
+  const [connection, setConnection] = useState<Connection>("connecting");
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
 
   const notify = useCallback((message: string, error = false) => {
@@ -481,7 +487,50 @@ export default function App() {
     finally { setLoading(false); }
   }, []);
 
-  useEffect(() => { const starter = setTimeout(refresh, 0); const timer = setInterval(refresh, 1800); return () => { clearTimeout(starter); clearInterval(timer); }; }, [refresh]);
+  // The agent pushes updates over SSE: one snapshot on connect, a light status
+  // frame every 2s, and log lines the moment Minecraft writes them.
+  useEffect(() => {
+    const source = new EventSource(`${API}/events`);
+
+    const onSnapshot = (event: MessageEvent<string>) => {
+      setStatus({ ...emptyStatus, ...JSON.parse(event.data) });
+      setLoading(false);
+      setConnection("live");
+    };
+    // Periodic frames omit the log backlog, so the local history is preserved.
+    const onStatus = (event: MessageEvent<string>) => {
+      const next = JSON.parse(event.data) as Omit<Status, "logs">;
+      setStatus((old) => ({ ...old, ...next, logs: old.logs }));
+      setLoading(false);
+      setConnection("live");
+    };
+    const onLog = (event: MessageEvent<string>) => {
+      const lines = JSON.parse(event.data) as LogLine[];
+      setStatus((old) => ({ ...old, logs: [...old.logs, ...lines].slice(-MAX_CLIENT_LOGS) }));
+    };
+
+    source.addEventListener("snapshot", onSnapshot);
+    source.addEventListener("status", onStatus);
+    source.addEventListener("log", onLog);
+    // EventSource reconnects on its own; the polling effect covers the gap.
+    source.onerror = () => setConnection((old) => (old === "live" ? "lost" : old));
+
+    return () => {
+      source.removeEventListener("snapshot", onSnapshot);
+      source.removeEventListener("status", onStatus);
+      source.removeEventListener("log", onLog);
+      source.close();
+    };
+  }, []);
+
+  // Fallback for any environment where the stream cannot be established, and for
+  // the first paint while it is still connecting.
+  useEffect(() => {
+    if (connection === "live") return;
+    const starter = setTimeout(refresh, 0);
+    const timer = setInterval(refresh, 3000);
+    return () => { clearTimeout(starter); clearInterval(timer); };
+  }, [connection, refresh]);
 
   async function action(path: string) {
     try { await api(path, { method: "POST" }); notify(path === "/backup" ? "Backup creato" : "Comando inviato"); setTimeout(refresh, 450); }
@@ -507,6 +556,7 @@ export default function App() {
       <main className="content">{page === "overview" && <Overview status={status} action={action} setPage={setPage} />}{page === "players" && <PlayersPage status={status} playerAction={playerAction} toast={notify} />}{page === "plugins" && <PluginsPage status={status} toast={notify} />}{page === "console" && <ConsolePage status={status} sendCommand={sendCommand} />}{page === "network" && <NetworkPage status={status} save={save} toast={notify} />}{page === "servers" && <ServersPage status={status} toast={notify} refresh={refresh} />}{page === "backups" && <BackupsPage status={status} action={action} />}{page === "settings" && <SettingsPage status={status} save={save} saveAssets={saveAssets} />}</main>
     </div>
     {sidebar && <button className="scrim" onClick={() => setSidebar(false)} aria-label="Chiudi menu" />}
+    {connection === "lost" && status.connected && <div className="reconnect-banner"><LoaderCircle className="spin" /> Collegamento in tempo reale interrotto · riconnessione in corso</div>}
     {toast && <div className={cn("toast", toast.error && "error")}><span>{toast.error ? <X /> : <Check />}</span>{toast.message}</div>}
   </div>;
 }

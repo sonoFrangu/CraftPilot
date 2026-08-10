@@ -45,6 +45,7 @@ L'app è un unico processo Electron:
 
 - `electron/main.cjs` crea la finestra e avvia l'agent **nello stesso processo**;
 - `agent/server.mjs` espone l'API su `127.0.0.1` (porta libera scelta all'avvio) e serve la dashboard compilata, quindi UI e API condividono un'origine e l'API rifiuta chiamate da altre origini;
+- gli aggiornamenti arrivano in push su `/api/events` (SSE): uno snapshot alla connessione, un frame di stato leggero ogni 2s e le righe di console nel momento in cui Minecraft le scrive. Il timer gira solo se qualcuno è in ascolto;
 - `src/` è la dashboard React, compilata da Vite in `dist/`.
 
 Il pacchetto distribuito contiene solo `dist/`, `agent/` ed `electron/`: **nessun `node_modules`, nessun binario nativo**. Per questo lo stesso codice si comporta allo stesso modo su macOS e su Windows.
@@ -70,6 +71,7 @@ Tutto resta nella cartella dati dell'app (menu **File → Apri cartella dati**):
 - marketplace plugin Paper basato su Hangar, con installazione e disabilitazione reversibile;
 - editor MOTD con anteprima live e icona del server sostituibile;
 - backup locali di mondo e configurazioni;
+- console in tempo reale, registro dell'app da **Aiuto → Apri registro** e schermata di errore leggibile se la dashboard va in crash;
 - più istanze, con archiviazione ed eliminazione a doppia conferma.
 
 ## Indirizzo personalizzato

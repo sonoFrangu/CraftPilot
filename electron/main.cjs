@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, shell, dialog } = require("electron");
+const fs = require("node:fs");
 const path = require("node:path");
 
 const APP_ROOT = path.resolve(__dirname, "..");
@@ -7,6 +8,29 @@ const isDev = Boolean(DEV_URL);
 
 let mainWindow = null;
 let agent = null;
+
+const LOG_FILE = path.join(app.getPath("userData"), "craftpilot.log");
+const MAX_LOG_BYTES = 512 * 1024;
+
+/**
+ * A packaged app has no terminal, so without this a crash leaves nothing behind
+ * to look at. Keeps one truncating file rather than growing without bound.
+ */
+function record(level, ...parts) {
+  const line = `[${new Date().toISOString()}] ${level} ${parts.map(String).join(" ")}\n`;
+  try {
+    if (fs.existsSync(LOG_FILE) && fs.statSync(LOG_FILE).size > MAX_LOG_BYTES) {
+      fs.renameSync(LOG_FILE, `${LOG_FILE}.1`);
+    }
+    fs.appendFileSync(LOG_FILE, line);
+  } catch {
+    // Logging must never be the reason the app fails to start.
+  }
+  process.stderr.write(line);
+}
+
+process.on("uncaughtException", (error) => record("FATAL", error.stack || error.message));
+process.on("unhandledRejection", (reason) => record("FATAL", "promise non gestita:", reason));
 
 // Two copies would fight over the same world directory and the same Java process.
 if (!app.requestSingleInstanceLock()) {
@@ -42,8 +66,10 @@ function buildMenu() {
     {
       label: "Aiuto",
       submenu: [
+        { label: "Apri registro", click: () => shell.showItemInFolder(LOG_FILE) },
         { label: "Documentazione Paper", click: () => shell.openExternal("https://docs.papermc.io/") },
         { label: "CraftPilot su GitHub", click: () => shell.openExternal("https://github.com/sonoFrangu/CraftPilot") },
+        { type: "separator" },
         { label: "Strumenti sviluppatore", role: "toggleDevTools" },
       ],
     },
@@ -93,9 +119,10 @@ function createWindow(url) {
 }
 
 function showStartupFailure(error) {
+  record("FATAL", "avvio dell'agent fallito:", error?.stack || error?.message || error);
   dialog.showErrorBox(
     "CraftPilot non è riuscito ad avviarsi",
-    `Il componente locale che gestisce il server non si è avviato.\n\n${error?.stack || error?.message || error}`,
+    `Il componente locale che gestisce il server non si è avviato.\n\n${error?.stack || error?.message || error}\n\nRegistro: ${LOG_FILE}`,
   );
   app.quit();
 }
@@ -117,6 +144,7 @@ async function main() {
     return showStartupFailure(error);
   }
 
+  record("INFO", `agent in ascolto su ${agent.url} · dati in ${agent.dataDir}`);
   createWindow(isDev ? DEV_URL : agent.url);
 
   app.on("activate", () => {
