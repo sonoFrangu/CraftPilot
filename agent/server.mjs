@@ -8,6 +8,8 @@ import os from "node:os";
 import { Readable } from "node:stream";
 import { pipeline } from "node:stream/promises";
 
+import { createRegistry } from "./servers.mjs";
+
 const execFileAsync = promisify(execFile);
 const MAX_LOGS = 600;
 
@@ -18,13 +20,13 @@ const MAX_LOGS = 600;
  */
 export async function startAgent({ dataDir, staticDir = null, port = 0, host = "127.0.0.1" } = {}) {
   const ROOT = path.resolve(dataDir || process.env.CRAFTPILOT_DATA_DIR || path.resolve(process.cwd(), "minecraft-data"));
-  const SERVER_DIR = path.join(ROOT, "server");
-  const CONFIG_FILE = path.join(ROOT, "craftpilot.json");
-  const INSTANCES_DIR = path.join(ROOT, "instances");
-  const DELETED_DIR = path.join(ROOT, "deleted-servers");
+  // serveStatic compares resolved candidates against this, so a relative path
+  // here would fail every containment check and serve index.html for every asset.
+  const STATIC_ROOT = staticDir ? path.resolve(staticDir) : null;
 
   const logs = [];
   let minecraft = null;
+  let runningServerId = null;
   let startedAt = null;
   let installProgress = null;
   let knownPlayers = new Map();
@@ -32,11 +34,42 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   let tunnelState = { provider: null, status: "stopped", address: "", message: "" };
   let playitInstall = { active: false, percent: 0, label: "" };
 
-  await Promise.all([
-    fs.mkdir(SERVER_DIR, { recursive: true }),
-    fs.mkdir(INSTANCES_DIR, { recursive: true }),
-    fs.mkdir(DELETED_DIR, { recursive: true }),
-  ]);
+  // Owns the on-disk layout and migrates the pre-1.0 one on first run.
+  const registry = createRegistry({ root: ROOT });
+  await registry.init();
+
+  /** The selected server, or an error naming what the caller should do first. */
+  async function requireActive() {
+    const current = await registry.active();
+    if (!current) throw new Error("Nessun server configurato");
+    return current;
+  }
+
+  async function serverDir() {
+    return (await requireActive()).serverDir;
+  }
+
+  async function getConfig() {
+    return (await registry.active())?.config || null;
+  }
+
+  async function saveActiveConfig(config) {
+    const current = await requireActive();
+    await registry.saveConfig(current.id, config);
+    return config;
+  }
+
+  /**
+   * Destructive work on a server's files while its JVM is writing to them
+   * corrupts the world, so those operations wait for it to be stopped.
+   */
+  async function refuseWhileRunning(id, action) {
+    if (!minecraft || !runningServerId) return;
+    if (id && id !== runningServerId) return;
+    const list = await registry.list();
+    const name = list.find((item) => item.id === runningServerId)?.name || "Un server";
+    throw new Error(`«${name}» è acceso: arrestalo prima di ${action}`);
+  }
 
   // ---------------------------------------------------------------- utilities
 
@@ -64,10 +97,6 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   async function writeJson(file, value) {
     await fs.mkdir(path.dirname(file), { recursive: true });
     await fs.writeFile(file, JSON.stringify(value, null, 2) + "\n");
-  }
-
-  async function getConfig() {
-    return readJson(CONFIG_FILE, null);
   }
 
   /** Caches a slow lookup so the 2s dashboard poll cannot turn it into a hot loop. */
@@ -223,83 +252,49 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
     ].join("\n") + "\n";
   }
 
-  function serverId(name = "server") {
-    const slug = String(name).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "").slice(0, 32) || "server";
-    return `${slug}-${Date.now().toString(36)}`;
+  // --------------------------------------------------------- server management
+  //
+  // The registry owns the files; this layer owns the policy about when a change
+  // is safe, which depends on whether a JVM is writing to them right now.
+
+  async function switchServer(id) {
+    await refuseWhileRunning(null, "cambiare server");
+    await registry.setActive(id);
+    knownPlayers = new Map();
+    addLog(`[CraftPilot] Server attivo: ${(await getConfig())?.name || id}`);
+    return id;
   }
 
-  async function normalizedConfig(config) {
-    if (!config) return null;
-    if (config.instanceId && config.githubOwner) return config;
-    const next = { ...config, instanceId: config.instanceId || serverId(config.name), githubOwner: config.githubOwner || "sonoFrangu" };
-    await writeJson(CONFIG_FILE, next);
-    return next;
-  }
-
-  async function listServers() {
-    const result = [];
-    const current = await normalizedConfig(await getConfig());
-    if (current?.installed) result.push({ id: current.instanceId, name: current.name, version: current.version, software: current.software, active: true, updatedAt: current.installedAt || "" });
-    const entries = await fs.readdir(INSTANCES_DIR, { withFileTypes: true }).catch(() => []);
-    for (const entry of entries) {
-      if (!entry.isDirectory() || !/^[a-z0-9-]+$/i.test(entry.name)) continue;
-      const config = await readJson(path.join(INSTANCES_DIR, entry.name, "craftpilot.json"), null);
-      if (config?.installed) result.push({ id: entry.name, name: config.name, version: config.version, software: config.software, active: false, updatedAt: config.installedAt || "" });
-    }
+  async function deleteServer(data) {
+    const id = data.id || (await requireActive()).id;
+    await refuseWhileRunning(id, "eliminarlo");
+    const name = (await registry.list()).find((item) => item.id === id)?.name || id;
+    if (id === runningServerId) stopTunnel();
+    const result = await registry.remove(id, data);
+    knownPlayers = new Map();
+    addLog(`[CraftPilot] Server ${name} spostato nell’archivio eliminati.`);
     return result;
   }
 
-  async function archiveActiveServer() {
-    if (minecraft) throw new Error("Arresta il server prima di cambiare istanza");
-    const config = await normalizedConfig(await getConfig());
-    if (!config?.installed) return null;
-    const target = path.join(INSTANCES_DIR, config.instanceId);
-    if (existsSync(target)) throw new Error("Esiste già un’istanza con questo identificatore");
-    await fs.mkdir(target, { recursive: true });
-    await fs.rename(SERVER_DIR, path.join(target, "server"));
-    await fs.rename(CONFIG_FILE, path.join(target, "craftpilot.json"));
-    await fs.mkdir(SERVER_DIR, { recursive: true });
-    knownPlayers = new Map();
-    return config.instanceId;
+  async function duplicateServer(data) {
+    const id = data.id || (await requireActive()).id;
+    // Copying a world while Minecraft writes to it produces a corrupt copy.
+    await refuseWhileRunning(id, "duplicarlo");
+    const copyId = await registry.duplicate(id, { includeWorld: Boolean(data.includeWorld) });
+    addLog(`[CraftPilot] Server duplicato${data.includeWorld ? " con il mondo" : " senza il mondo"}.`);
+    return copyId;
   }
 
-  async function createServerSlot() {
-    const archived = await archiveActiveServer();
-    addLog(archived ? "[CraftPilot] Server corrente archiviato. Nuova configurazione pronta." : "[CraftPilot] Nuova configurazione pronta.");
-    return { archived };
-  }
-
-  async function switchServerInstance(id) {
-    if (!/^[a-z0-9-]+$/i.test(id || "")) throw new Error("Istanza non valida");
-    const source = path.join(INSTANCES_DIR, id);
-    if (!existsSync(path.join(source, "craftpilot.json")) || !existsSync(path.join(source, "server"))) throw new Error("Server salvato non trovato");
-    await archiveActiveServer();
-    await fs.rename(path.join(source, "server"), SERVER_DIR);
-    await fs.rename(path.join(source, "craftpilot.json"), CONFIG_FILE);
-    await fs.rmdir(source).catch(() => {});
-    knownPlayers = new Map();
-    addLog(`[CraftPilot] Istanza attiva: ${(await getConfig())?.name || id}`);
-  }
-
-  async function deleteActiveServer(data) {
-    if (minecraft) throw new Error("Arresta il server prima di eliminarlo");
-    const config = await normalizedConfig(await getConfig());
-    if (!config?.installed) throw new Error("Nessun server attivo da eliminare");
-    if (data.code !== "ELIMINA" || data.confirmation !== config.name) throw new Error("La doppia conferma non corrisponde al nome del server");
-    stopTunnel();
-    const target = path.join(DELETED_DIR, `${config.instanceId}-${Date.now().toString(36)}`);
-    await fs.mkdir(target, { recursive: true });
-    await fs.rename(SERVER_DIR, path.join(target, "server"));
-    await fs.rename(CONFIG_FILE, path.join(target, "craftpilot.json"));
-    await fs.mkdir(SERVER_DIR, { recursive: true });
-    knownPlayers = new Map();
-    addLog(`[CraftPilot] Server ${config.name} spostato nell’archivio eliminati.`);
-    return { recoverablePath: target };
+  async function importServer(data) {
+    const id = await registry.importFrom(data.path, { name: data.name, version: data.version, software: data.software });
+    addLog(`[CraftPilot] Server importato da ${data.path}.`);
+    return id;
   }
 
   // ------------------------------------------------------------- file browsing
 
-  function resolveServerPath(relative = "") {
+  async function resolveServerPath(relative = "") {
+    const SERVER_DIR = await serverDir();
     const clean = String(relative).replaceAll("\\", "/").replace(/^\/+/, "");
     const target = path.resolve(SERVER_DIR, clean || ".");
     if (target !== SERVER_DIR && !target.startsWith(`${SERVER_DIR}${path.sep}`)) throw new Error("Percorso non consentito");
@@ -307,7 +302,8 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   }
 
   async function listServerFiles(relative = "") {
-    const target = resolveServerPath(relative);
+    const SERVER_DIR = await serverDir();
+    const target = await resolveServerPath(relative);
     const stat = await fs.stat(target).catch(() => null);
     if (!stat?.isDirectory()) throw new Error("Cartella non trovata");
     const entries = await fs.readdir(target, { withFileTypes: true });
@@ -322,7 +318,7 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   }
 
   async function openServerFolder(relative = "") {
-    const target = resolveServerPath(relative);
+    const target = await resolveServerPath(relative);
     const stat = await fs.stat(target).catch(() => null);
     if (!stat) throw new Error("File o cartella non trovati");
     const openTarget = stat.isDirectory() ? target : path.dirname(target);
@@ -351,11 +347,18 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
     return stable.downloads["server:default"].url;
   }
 
+  /**
+   * Always creates a new server. The old flow silently archived whatever was
+   * configured before, which is the single most confusing thing about it.
+   */
   async function install(config) {
     if (!config.acceptEula) throw new Error("Devi accettare la EULA di Minecraft per installare il server");
-    if (minecraft) throw new Error("Arresta il server prima di reinstallare");
+    if (minecraft) throw new Error("Arresta il server prima di installarne un altro");
     installProgress = { active: true, percent: 3, label: "Preparazione cartella server" };
+    let createdId = null;
     try {
+      createdId = await registry.create({ name: config.name || "Il mio server" });
+      const SERVER_DIR = registry.paths(createdId).serverDir;
       await fs.mkdir(SERVER_DIR, { recursive: true });
       installProgress = { active: true, percent: 7, label: `Ricerca Minecraft ${config.version}` };
       const url = config.software === "vanilla" ? await vanillaDownload(config.version) : await paperDownload(config.version);
@@ -382,22 +385,25 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
         simulationDistance: Number(config.simulationDistance) || 8,
         customHost: config.customHost || "",
         githubOwner: config.githubOwner || "sonoFrangu",
-        instanceId: config.instanceId || serverId(config.name),
         installedAt: new Date().toISOString(),
       };
       await fs.writeFile(path.join(SERVER_DIR, "eula.txt"), "# Accepted from CraftPilot setup\neula=true\n");
       await fs.writeFile(path.join(SERVER_DIR, "server.properties"), propertiesText(normalized));
-      await writeJson(CONFIG_FILE, normalized);
+      await registry.saveConfig(createdId, normalized);
       installProgress = { active: false, percent: 100, label: "Server pronto" };
       addLog(`[CraftPilot] Minecraft ${normalized.version} (${normalized.software}) installato.`);
+      return createdId;
     } catch (error) {
       installProgress = { active: false, percent: 0, label: error.message, error: true };
+      // A half-created server would show up in the list as broken; take it back
+      // out, but only the folder this call made.
+      if (createdId) await registry.discard(createdId).catch(() => {});
       throw error;
     }
   }
 
   async function startServer() {
-    const config = await getConfig();
+    const { id, serverDir: SERVER_DIR, config } = await requireActive();
     if (!config?.installed || !existsSync(path.join(SERVER_DIR, "server.jar"))) throw new Error("Installa prima un server");
     if (minecraft) throw new Error("Il server è già acceso");
     const java = await resolveJava();
@@ -406,6 +412,8 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
     await fs.writeFile(path.join(SERVER_DIR, "server.properties"), propertiesText(config));
     const args = [`-Xms${Math.min(2, config.memory)}G`, `-Xmx${config.memory}G`, "-jar", "server.jar", "--nogui"];
     minecraft = spawn(java.command, args, { cwd: SERVER_DIR, stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
+    // Remembering which server the JVM belongs to is what lets the guards name it.
+    runningServerId = id;
     startedAt = Date.now();
     addLog(`[CraftPilot] Avvio: ${java.command} ${args.join(" ")}`);
     minecraft.stdout.on("data", (chunk) => String(chunk).split(/\r?\n/).forEach((line) => addLog(line, "stdout")));
@@ -414,6 +422,7 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
     minecraft.on("exit", (code) => {
       addLog(`[CraftPilot] Server arrestato (codice ${code ?? "?"}).`);
       minecraft = null;
+      runningServerId = null;
       startedAt = null;
       for (const [name, player] of knownPlayers) knownPlayers.set(name, { ...player, online: false });
     });
@@ -481,6 +490,9 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   // ------------------------------------------------------------------ players
 
   async function playerData() {
+    const current = await registry.active();
+    if (!current) return [];
+    const SERVER_DIR = current.serverDir;
     const ops = await readJson(path.join(SERVER_DIR, "ops.json"), []);
     const whitelist = await readJson(path.join(SERVER_DIR, "whitelist.json"), []);
     const map = new Map(knownPlayers);
@@ -527,6 +539,7 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   // ----------------------------------------------------------------- settings
 
   async function updateSettings(patch) {
+    const SERVER_DIR = await serverDir();
     const current = await getConfig();
     if (!current) throw new Error("Server non configurato");
     const next = {
@@ -539,12 +552,13 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
       simulationDistance: Number(patch.simulationDistance ?? current.simulationDistance),
       githubOwner: String(patch.githubOwner ?? current.githubOwner ?? "sonoFrangu").replace(/[^A-Za-z0-9-]/g, "").slice(0, 39) || "sonoFrangu",
     };
-    await writeJson(CONFIG_FILE, next);
+    await saveActiveConfig(next);
     await fs.writeFile(path.join(SERVER_DIR, "server.properties"), propertiesText(next));
     return next;
   }
 
   async function updateServerAssets(data) {
+    const SERVER_DIR = await serverDir();
     const current = await getConfig();
     if (!current) throw new Error("Server non configurato");
     const next = { ...current };
@@ -565,11 +579,12 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
       await fs.writeFile(path.join(SERVER_DIR, "server-icon.png"), buffer);
       next.serverIcon = true;
     }
-    await writeJson(CONFIG_FILE, next);
+    await saveActiveConfig(next);
     return next;
   }
 
   async function serveServerIcon(res) {
+    const SERVER_DIR = await serverDir();
     const icon = path.join(SERVER_DIR, "server-icon.png");
     if (!existsSync(icon)) { res.statusCode = 404; return res.end(); }
     res.setHeader("Content-Type", "image/png");
@@ -580,19 +595,22 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   // ------------------------------------------------------------------ backups
 
   async function backup() {
-    const config = await getConfig();
-    if (!config) throw new Error("Server non configurato");
+    // Backups live under the server they belong to; with several servers a flat
+    // folder would make it impossible to tell which world a copy came from.
+    const { id, serverDir: SERVER_DIR, backupsDir } = await requireActive();
     const name = `backup-${new Date().toISOString().replace(/[:.]/g, "-")}`;
-    const target = path.join(ROOT, "backups", name);
-    if (minecraft) command("save-all flush");
-    await fs.mkdir(path.dirname(target), { recursive: true });
+    const target = path.join(backupsDir, name);
+    if (minecraft && runningServerId === id) command("save-all flush");
+    await fs.mkdir(backupsDir, { recursive: true });
     await fs.cp(SERVER_DIR, target, { recursive: true, filter: (source) => !source.endsWith("server.jar") });
     addLog(`[CraftPilot] Backup creato: ${name}`);
     return name;
   }
 
   const listBackups = cached(4000, async () => {
-    const dir = path.join(ROOT, "backups");
+    const current = await registry.active();
+    if (!current) return [];
+    const dir = current.backupsDir;
     try {
       const names = await fs.readdir(dir);
       const entries = await Promise.all(names.map(async (name) => ({ name, createdAt: (await fs.stat(path.join(dir, name))).birthtime.toISOString() })));
@@ -603,6 +621,9 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   // ------------------------------------------------------------------ plugins
 
   const installedPlugins = cached(4000, async () => {
+    const current = await registry.active();
+    if (!current) return [];
+    const SERVER_DIR = current.serverDir;
     const dir = path.join(SERVER_DIR, "plugins");
     await fs.mkdir(dir, { recursive: true });
     const names = await fs.readdir(dir).catch(() => []);
@@ -630,6 +651,7 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   }
 
   async function installPlugin(data) {
+    const SERVER_DIR = await serverDir();
     if (!data.owner || !data.slug) throw new Error("Plugin non valido");
     const versions = await fetchJson(`https://hangar.papermc.io/api/v1/projects/${encodeURIComponent(data.owner)}/${encodeURIComponent(data.slug)}/versions?limit=12&offset=0`);
     const choices = versions.result || [];
@@ -651,6 +673,7 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   }
 
   async function disablePlugin(file) {
+    const SERVER_DIR = await serverDir();
     if (!/^[A-Za-z0-9._-]+\.jar$/i.test(file || "")) throw new Error("Nome plugin non valido");
     const source = path.join(SERVER_DIR, "plugins", file);
     if (!existsSync(source)) throw new Error("Plugin non trovato");
@@ -766,14 +789,14 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   };
 
   async function serveStatic(req, res, pathname) {
-    if (!staticDir) { res.statusCode = 404; return res.end("Not found"); }
+    if (!STATIC_ROOT) { res.statusCode = 404; return res.end("Not found"); }
     const decoded = decodeURIComponent(pathname);
-    const candidate = path.resolve(staticDir, `.${decoded}`);
+    const candidate = path.resolve(STATIC_ROOT, `.${decoded}`);
     // Never let a crafted path escape the bundled dashboard directory.
-    const inside = candidate === staticDir || candidate.startsWith(`${staticDir}${path.sep}`);
+    const inside = candidate === STATIC_ROOT || candidate.startsWith(`${STATIC_ROOT}${path.sep}`);
     const stat = inside ? await fs.stat(candidate).catch(() => null) : null;
     // Unknown paths fall back to index.html so the single-page app can route them.
-    const file = stat?.isFile() ? candidate : path.join(staticDir, "index.html");
+    const file = stat?.isFile() ? candidate : path.join(STATIC_ROOT, "index.html");
     const data = await fs.readFile(file).catch(() => null);
     if (!data) { res.statusCode = 404; return res.end("Not found"); }
     res.setHeader("Content-Type", MIME[path.extname(file).toLowerCase()] || "application/octet-stream");
@@ -788,8 +811,11 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
     const [config, metrics, players, java, backups, plugins, playit] = await Promise.all([
       getConfig(), processMetrics(), playerData(), javaInfo(), listBackups(), installedPlugins(), playitInfo(),
     ]);
+    const current = await registry.active();
     const status = {
       connected: true,
+      activeServerId: current?.id || null,
+      runningServerId,
       installed: Boolean(config?.installed),
       running: Boolean(minecraft),
       pid: minecraft?.pid || null,
@@ -896,7 +922,10 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
       return send(res, 200, await buildStatus({ includeLogs: true }));
     }
     if (req.method === "GET" && url.pathname === "/api/events") return openEventStream(req, res);
-    if (req.method === "GET" && url.pathname === "/api/servers") return send(res, 200, { servers: await listServers() });
+    if (req.method === "GET" && url.pathname === "/api/servers") {
+      const current = await registry.active();
+      return send(res, 200, { servers: await registry.list(), activeId: current?.id || null, runningId: runningServerId });
+    }
     if (req.method === "GET" && url.pathname === "/api/files") return send(res, 200, await listServerFiles(url.searchParams.get("path") || ""));
     if (req.method === "GET" && url.pathname === "/api/server-icon") return serveServerIcon(res);
     if (req.method === "GET" && url.pathname === "/api/public-ip") return send(res, 200, await fetchJson("https://api.ipify.org?format=json"));
@@ -906,9 +935,13 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
     if (req.method === "POST" && url.pathname === "/api/tunnel/start") { await startTunnel(await body(req)); return send(res, 200, { ok: true }); }
     if (req.method === "POST" && url.pathname === "/api/tunnel/stop") { stopTunnel(); return send(res, 200, { ok: true }); }
     if (req.method === "POST" && url.pathname === "/api/tools/playit/install") return send(res, 200, { ok: true, playit: await installPlayit() });
-    if (req.method === "POST" && url.pathname === "/api/servers/new") return send(res, 200, { ok: true, ...(await createServerSlot()) });
-    if (req.method === "POST" && url.pathname === "/api/servers/switch") { await switchServerInstance((await body(req)).id); return send(res, 200, { ok: true }); }
-    if (req.method === "POST" && url.pathname === "/api/server/delete") return send(res, 200, { ok: true, ...(await deleteActiveServer(await body(req))) });
+    if (req.method === "POST" && url.pathname === "/api/servers/switch") return send(res, 200, { ok: true, id: await switchServer((await body(req)).id) });
+    if (req.method === "POST" && url.pathname === "/api/servers/duplicate") return send(res, 200, { ok: true, id: await duplicateServer(await body(req)) });
+    if (req.method === "POST" && url.pathname === "/api/servers/rename") { const data = await body(req); return send(res, 200, { ok: true, name: await registry.rename(data.id, data.name) }); }
+    if (req.method === "POST" && url.pathname === "/api/servers/favourite") { const data = await body(req); return send(res, 200, { ok: true, favourites: await registry.setFavourite(data.id, Boolean(data.value)) }); }
+    if (req.method === "POST" && url.pathname === "/api/servers/reorder") return send(res, 200, { ok: true, order: await registry.reorder((await body(req)).ids) });
+    if (req.method === "POST" && url.pathname === "/api/servers/import") return send(res, 200, { ok: true, id: await importServer(await body(req)) });
+    if (req.method === "POST" && url.pathname === "/api/server/delete") return send(res, 200, { ok: true, ...(await deleteServer(await body(req))) });
     if (req.method === "POST" && url.pathname === "/api/files/open") return send(res, 200, { ok: true, path: await openServerFolder((await body(req)).path || "") });
     if (req.method === "POST" && url.pathname === "/api/install") { await install(await body(req)); return send(res, 200, { ok: true }); }
     if (req.method === "POST" && url.pathname === "/api/start") { await startServer(); return send(res, 200, { ok: true }); }

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, shell, dialog } = require("electron");
+const { app, BrowserWindow, Menu, ipcMain, shell, dialog } = require("electron");
 const fs = require("node:fs");
 const path = require("node:path");
 
@@ -91,6 +91,7 @@ function createWindow(url) {
     titleBarOverlay: process.platform === "win32" ? { color: "#17131f", symbolColor: "#f7f2ff", height: 44 } : undefined,
     trafficLightPosition: process.platform === "darwin" ? { x: 18, y: 18 } : undefined,
     webPreferences: {
+      preload: path.join(__dirname, "preload.cjs"),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
@@ -127,9 +128,22 @@ function showStartupFailure(error) {
   app.quit();
 }
 
+/** Native folder picker for importing an existing server. */
+function registerFolderPicker() {
+  ipcMain.handle("craftpilot:choose-folder", async () => {
+    const result = await dialog.showOpenDialog(mainWindow ?? undefined, {
+      title: "Scegli la cartella del server da importare",
+      properties: ["openDirectory"],
+      buttonLabel: "Importa",
+    });
+    return result.canceled ? null : result.filePaths[0];
+  });
+}
+
 async function main() {
   await app.whenReady();
   buildMenu();
+  registerFolderPicker();
 
   try {
     const { startAgent } = await import("../agent/server.mjs");
