@@ -1,88 +1,112 @@
 # CraftPilot
 
-CraftPilot è un pannello locale per creare e gestire server Minecraft Java self-hosted senza dover lavorare direttamente nel terminale.
+CraftPilot è un'app desktop per creare e gestire server Minecraft Java self-hosted senza lavorare nel terminale.
 
-## Avvio rapido
+## Scaricare l'app
 
-### macOS
+Prendi il pacchetto per il tuo computer dalla [pagina delle release](https://github.com/sonoFrangu/CraftPilot/releases/latest) o dalla [landing](https://craftpilot-vercel-site.vercel.app/).
 
-Fai doppio clic su `Avvia CraftPilot.command`, poi apri `http://localhost:3000` nel browser se non si apre automaticamente.
+- **macOS** — `CraftPilot-<versione>-arm64.dmg` (Apple Silicon) o `-x64.dmg` (Intel)
+- **Windows** — `CraftPilot-Setup-<versione>.exe` (installer) o `CraftPilot-<versione>-portable.exe`
 
-Al primo avvio macOS può bloccare lo script: fai clic destro sul file, scegli **Apri**, quindi conferma.
+### Primo avvio
 
-### Windows / Linux
+Le build sono firmate ad-hoc, non con un certificato a pagamento: il sistema operativo avvisa che lo sviluppatore non è identificato.
 
-Con Node.js 22+ installato:
+- **macOS** — apri l'app; quando compare l'avviso vai in **Impostazioni di Sistema → Privacy e sicurezza** e premi **Apri comunque**. In alternativa, da terminale:
+  ```bash
+  xattr -dr com.apple.quarantine /Applications/CraftPilot.app
+  ```
+- **Windows** — nella schermata SmartScreen scegli **Ulteriori informazioni → Esegui comunque**.
 
-```bash
-npm install
-npm run craftpilot
-```
+### Requisiti
 
-Poi visita `http://localhost:3000`.
+- **Java 21+** per eseguire il server Minecraft ([Adoptium](https://adoptium.net/)). CraftPilot lo cerca da solo nelle posizioni usate dagli installer, quindi non serve configurare il `PATH`.
+- Connessione internet al primo download del server.
+- Accettazione della EULA di Minecraft durante il setup.
 
-## Requisiti
+Node.js **non** serve per usare l'app: serve solo per svilupparla.
 
-- Node.js 22 o successivo
-- Java compatibile con la versione Minecraft scelta
-- Connessione internet durante il download iniziale
-- Accettazione della Minecraft EULA nel setup
+## Come funziona
 
-## Funzioni incluse
+L'app è un unico processo Electron:
+
+- `electron/main.cjs` crea la finestra e avvia l'agent **nello stesso processo**;
+- `agent/server.mjs` espone l'API su `127.0.0.1` (porta libera scelta all'avvio) e serve la dashboard compilata, quindi UI e API condividono un'origine e l'API rifiuta chiamate da altre origini;
+- `src/` è la dashboard React, compilata da Vite in `dist/`.
+
+Il pacchetto distribuito contiene solo `dist/`, `agent/` ed `electron/`: **nessun `node_modules`, nessun binario nativo**. Per questo lo stesso codice si comporta allo stesso modo su macOS e su Windows.
+
+## Dove finiscono i dati
+
+Tutto resta nella cartella dati dell'app (menu **File → Apri cartella dati**):
+
+- `minecraft-data/server/` — mondo, configurazioni e JAR;
+- `minecraft-data/backups/` — copie create dalla dashboard;
+- `minecraft-data/instances/` — server archiviati;
+- `minecraft-data/craftpilot.json` — preferenze del pannello.
+
+## Funzioni
 
 - download automatico delle versioni Vanilla e delle build stabili Paper;
 - configurazione guidata di memoria, porta, modalità e whitelist;
-- avvio, arresto e riavvio del processo Java;
-- console live e comandi rapidi;
+- avvio, arresto e riavvio del processo Java, con console live e comandi rapidi;
 - giocatori con skin, stato online, operatore, whitelist, kick e ban;
+- vita, fame e inventario dei giocatori online;
 - indirizzo LAN, rilevamento IP pubblico e guida al dominio personalizzato;
-- backup locali del mondo e delle configurazioni;
-- modifica semplificata delle principali proprietà del server.
-- logo CraftPilot incluso e icona del server sostituibile dalla GUI;
-- editor della descrizione del server con anteprima live;
-- marketplace plugin Paper basato su Hangar, installazione e disabilitazione reversibile.
-- tunnel Playit, Tailscale Funnel o Cloudflare TCP per pubblicare la porta Minecraft.
-
-## Dove vengono salvati i dati
-
-Tutto resta nella cartella `minecraft-data/`:
-
-- `minecraft-data/server/` contiene mondo, configurazioni e JAR;
-- `minecraft-data/backups/` contiene le copie create dalla dashboard;
-- `minecraft-data/craftpilot.json` contiene le preferenze del pannello.
-
-L'agente ascolta solo su `127.0.0.1:4010`, quindi non espone la gestione in rete.
+- tunnel Playit, Tailscale Funnel o Cloudflare TCP per pubblicare la porta Minecraft;
+- marketplace plugin Paper basato su Hangar, con installazione e disabilitazione reversibile;
+- editor MOTD con anteprima live e icona del server sostituibile;
+- backup locali di mondo e configurazioni;
+- più istanze, con archiviazione ed eliminazione a doppia conferma.
 
 ## Indirizzo personalizzato
 
-Minecraft non crea un IP personalizzato. CraftPilot lascia correttamente `server-ip` vuoto, mostra l'IP locale/pubblico e genera i passaggi per:
+Minecraft non crea un IP personalizzato. CraftPilot lascia `server-ip` vuoto (l'impostazione corretta per ascoltare su tutte le interfacce), mostra IP locale e pubblico e genera i passaggi per:
 
 1. inoltrare la porta nel router;
 2. creare un record DNS `A` verso l'IP pubblico;
 3. condividere il dominio scelto.
 
-Se la connessione usa una porta diversa da `25565`, condividila insieme all'indirizzo oppure configura un record DNS `SRV`.
+Se usi una porta diversa da `25565`, condividila insieme all'indirizzo oppure configura un record `SRV`.
 
-Per una rete mondiale senza port forwarding, apri **Rete e indirizzo**, seleziona `playit.gg` e premi **Rendi pubblico**. CraftPilot lancerà l'agente installato sul computer e mostrerà l'indirizzo da condividere con i giocatori. Il dominio personalizzato si collega poi al provider tunnel scelto.
+Per una rete mondiale senza port forwarding apri **Rete e indirizzo**, seleziona `playit.gg` e premi **Rendi pubblico**. Solo la porta Minecraft viene esposta: la dashboard resta locale.
 
-## Plugin
+## Sviluppo
 
-La sezione **Plugin** interroga il marketplace Hangar, mostra download e stelle, installa l'ultima versione Paper disponibile e conserva i JAR in `minecraft-data/server/plugins/`. Le modifiche ai plugin richiedono il riavvio del server. LuckPerms è il prossimo step per trasformare i ruoli visuali in permessi granulari reali.
+```bash
+npm install
+npm run dev
+```
 
-## App dedicate
+`npm run dev` avvia Vite e apre Electron sulla dashboard con hot reload; le chiamate `/api` vengono inoltrate all'agent.
 
-- Il logo generato è `public/craftpilot-logo.png` e viene usato anche come icona predefinita del server.
-- macOS: `Avvia CraftPilot.command` oppure `npm run desktop:mac`; per creare il DMG esegui `CSC_IDENTITY_AUTO_DISCOVERY=false npx electron-builder --mac dmg --config desktop/macos/electron-builder.yml`.
-- Windows: `desktop/windows/Avvia-CraftPilot.bat` o `Avvia-CraftPilot.ps1`; il bundle x64 assemblato è in `release/windows/win-unpacked/` e va avviato mantenendo insieme `CraftPilot.exe` e la cartella `resources`. Per creare installer NSIS e portable esegui `npx electron-builder --win --config desktop/windows/electron-builder.yml` su Windows.
+| Comando | Cosa fa |
+| --- | --- |
+| `npm run dev` | Vite + Electron in sviluppo |
+| `npm run build` | compila la dashboard in `dist/` |
+| `npm start` | compila e apre l'app come in produzione |
+| `npm test` | compila ed esegue i test dell'agent |
+| `npm run lint` / `npm run typecheck` | controlli statici |
+| `npm run dist:mac` / `dist:win` / `dist:linux` | crea i pacchetti in `release/` |
 
-Le build locali sono non firmate. Per distribuirle senza avvisi del sistema operativo servono i certificati del distributore della rispettiva piattaforma.
+### Nota per macOS
 
-## Download pubblico e sito
+Non compilare i pacchetti dentro una cartella sincronizzata con iCloud (Scrivania o Documenti con "Cartelle Scrivania e Documenti" attivo). Il file provider riapplica `com.apple.FinderInfo` sui bundle e `codesign` li rifiuta con *"resource fork, Finder information, or similar detritus not allowed"*.
 
-- Landing per la condivisione: [craftpilot-vercel-site.vercel.app](https://craftpilot-vercel-site.vercel.app/)
-- Repository: [github.com/sonoFrangu/CraftPilot](https://github.com/sonoFrangu/CraftPilot)
-- Installer e sorgenti: [release v0.5.0](https://github.com/sonoFrangu/CraftPilot/releases/tag/v0.5.0)
+## Pubblicare una release
 
-## Note
+Le build si fanno **una per piattaforma sulla propria macchina**. Compilare Windows da macOS produce un pacchetto che si apre e resta vuoto.
 
-Paper viene scaricato solo dal servizio ufficiale e soltanto quando è disponibile una build stabile. Per modifiche granulari ai permessi oltre a operatore e whitelist sarà opportuno aggiungere, in una fase successiva, l'integrazione con un plugin come LuckPerms.
+Il workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) lo garantisce: esegue lint, typecheck e test, poi compila su `macos-latest` e `windows-latest`, verifica la firma macOS e allega gli artefatti alla release.
+
+```bash
+npm version minor
+git push --follow-tags
+```
+
+Gli asset hanno nomi stabili (`CraftPilot-Setup-<versione>.exe`, `CraftPilot-<versione>-<arch>.dmg`) e la landing li risolve dall'API GitHub, quindi i link di download non vanno aggiornati a ogni versione.
+
+## Licenza
+
+MIT.

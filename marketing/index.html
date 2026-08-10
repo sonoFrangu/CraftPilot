@@ -48,11 +48,38 @@
         <article><div class="icon blue">◌</div><h3>Più istanze</h3><p>Crea, riapri, archivia o elimina un server con doppia conferma e recupero sicuro.</p></article>
       </div></section>
 
-      <section id="downloads" class="download shell"><div><p class="kicker"><span></span> Versione 0.5.0</p><h2>Pronto per il prossimo<br /><em>mondo.</em></h2><p class="lead">Scarica il pacchetto per il tuo computer e inizia a costruire.</p></div><div class="download-cards"><a class="download-card" href="https://github.com/sonoFrangu/CraftPilot/releases/latest/download/CraftPilot-0.5.0-arm64.dmg"><div class="os"></div><div><strong>macOS</strong><small>Apple Silicon · .dmg</small></div><span>↓</span></a><a class="download-card" href="https://github.com/sonoFrangu/CraftPilot/releases/latest/download/CraftPilot%20Setup%200.5.0.exe"><div class="os win">⊞</div><div><strong>Windows</strong><small>x64 · installer .exe</small></div><span>↓</span></a><a class="download-card outline" href="https://github.com/sonoFrangu/CraftPilot/releases/latest" target="_blank" rel="noreferrer"><div class="os gh">◉</div><div><strong>Codice sorgente</strong><small>GitHub · open source</small></div><span>↗</span></a></div></section>
+      <section id="downloads" class="download shell"><div><p class="kicker"><span></span> <span id="release-version">Ultima versione</span></p><h2>Pronto per il prossimo<br /><em>mondo.</em></h2><p class="lead">Scarica il pacchetto per il tuo computer e inizia a costruire.</p></div><div class="download-cards"><a class="download-card" id="dl-mac" href="https://github.com/sonoFrangu/CraftPilot/releases/latest"><div class="os"></div><div><strong>macOS</strong><small id="dl-mac-note">Apple Silicon e Intel · .dmg</small></div><span>↓</span></a><a class="download-card" id="dl-win" href="https://github.com/sonoFrangu/CraftPilot/releases/latest"><div class="os win">⊞</div><div><strong>Windows</strong><small>x64 · installer .exe</small></div><span>↓</span></a><a class="download-card outline" href="https://github.com/sonoFrangu/CraftPilot/releases/latest" target="_blank" rel="noreferrer"><div class="os gh">◉</div><div><strong>Codice sorgente</strong><small>GitHub · open source</small></div><span>↗</span></a></div>
+        <p class="download-note">Build open source, non firmate con un certificato a pagamento. Al primo avvio su macOS apri <b>Impostazioni di Sistema → Privacy e sicurezza</b> e scegli <b>Apri comunque</b>; su Windows premi <b>Ulteriori informazioni → Esegui comunque</b>.</p>
+      </section>
 
       <section class="share shell"><div><h2>Condividilo con il tuo gruppo.</h2><p>Una dashboard pulita, un link e il prossimo server è pronto.</p></div><div class="share-actions"><a href="https://twitter.com/intent/tweet?text=CraftPilot%20-%20gestisci%20il%20tuo%20server%20Minecraft&url=https%3A%2F%2Fgithub.com%2FsonoFrangu%2FCraftPilot" target="_blank" rel="noreferrer">X / Twitter</a><a href="https://www.reddit.com/submit?url=https%3A%2F%2Fgithub.com%2FsonoFrangu%2FCraftPilot&title=CraftPilot%20Minecraft%20server%20manager" target="_blank" rel="noreferrer">Reddit</a><button id="copy-link" type="button">Copia link</button></div></section>
     </main>
     <footer class="shell"><span>© 2026 CraftPilot</span><span>Open source · <a href="https://github.com/sonoFrangu" target="_blank" rel="noreferrer">@sonoFrangu</a></span></footer>
     <script>document.querySelector('#copy-link').addEventListener('click', async (e) => { try { await navigator.clipboard.writeText(location.href); e.currentTarget.textContent = 'Link copiato ✓'; } catch { e.currentTarget.textContent = 'Copia manuale'; } });</script>
+    <script>
+      // Asset names carry the version, so resolving them from the API at load time
+      // keeps the buttons working after every release without editing this page.
+      (async () => {
+        const macLink = document.querySelector("#dl-mac");
+        const winLink = document.querySelector("#dl-win");
+        const label = document.querySelector("#release-version");
+        const macNote = document.querySelector("#dl-mac-note");
+        try {
+          const response = await fetch("https://api.github.com/repos/sonoFrangu/CraftPilot/releases/latest");
+          if (!response.ok) return;
+          const release = await response.json();
+          const assets = release.assets || [];
+          const find = (test) => assets.find((asset) => test(asset.name.toLowerCase()));
+          const isAppleSilicon = navigator.userAgent.includes("Mac") && (navigator.maxTouchPoints > 1 || !navigator.userAgent.includes("Intel"));
+          const mac = find((name) => name.endsWith(isAppleSilicon ? "arm64.dmg" : "x64.dmg")) || find((name) => name.endsWith(".dmg"));
+          const win = find((name) => name.includes("setup") && name.endsWith(".exe")) || find((name) => name.endsWith(".exe"));
+          if (mac) { macLink.href = mac.browser_download_url; if (macNote) macNote.textContent = (isAppleSilicon ? "Apple Silicon" : "Intel") + " · .dmg"; }
+          if (win) winLink.href = win.browser_download_url;
+          if (label && release.tag_name) label.textContent = "Versione " + release.tag_name.replace(/^v/, "");
+        } catch {
+          // The links already point at the releases page, which always works.
+        }
+      })();
+    </script>
   </body>
 </html>
