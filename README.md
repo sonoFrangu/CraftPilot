@@ -6,18 +6,30 @@ CraftPilot è un'app desktop per creare e gestire server Minecraft Java self-hos
 
 Prendi il pacchetto per il tuo computer dalla [pagina delle release](https://github.com/sonoFrangu/CraftPilot/releases/latest) o dalla [landing](https://craftpilot-vercel-site.vercel.app/).
 
-- **macOS** — `CraftPilot-<versione>-arm64.dmg` (Apple Silicon) o `-x64.dmg` (Intel)
+- **macOS** — `CraftPilot-<versione>-universal.dmg`, un unico file che gira nativo su Apple Silicon (M1/M2/M3/M4) e su Intel
 - **Windows** — `CraftPilot-Setup-<versione>.exe` (installer) o `CraftPilot-<versione>-portable.exe`
+
+> Il DMG è universale di proposito. I browser su Apple Silicon riportano ancora `Intel Mac OS X` nello user agent, quindi nessuna pagina web può scegliere in modo affidabile fra una build arm64 e una x64: l'unico modo per non servire mai il file sbagliato è non avere due file.
 
 ### Primo avvio
 
-Le build sono firmate ad-hoc, non con un certificato a pagamento: il sistema operativo avvisa che lo sviluppatore non è identificato.
+Le build sono firmate ad-hoc, non con un certificato Apple a pagamento, quindi il sistema chiede conferma al primo avvio. Succede **una volta sola**.
 
-- **macOS** — apri l'app; quando compare l'avviso vai in **Impostazioni di Sistema → Privacy e sicurezza** e premi **Apri comunque**. In alternativa, da terminale:
-  ```bash
-  xattr -dr com.apple.quarantine /Applications/CraftPilot.app
-  ```
-- **Windows** — nella schermata SmartScreen scegli **Ulteriori informazioni → Esegui comunque**.
+**macOS** — trascina CraftPilot in Applicazioni e aprilo:
+
+1. compare *"Apple non può verificare che CraftPilot non contenga malware"* → premi **Fine**;
+2. apri **Impostazioni di Sistema → Privacy e sicurezza**, scorri in fondo e premi **Apri comunque**;
+3. conferma con Touch ID o password.
+
+Il pulsante **Apri comunque** compare in Impostazioni **solo dopo** che hai provato ad aprire l'app almeno una volta: se ci vai prima, non troverai nulla.
+
+In alternativa, da terminale:
+
+```bash
+xattr -dr com.apple.quarantine /Applications/CraftPilot.app
+```
+
+**Windows** — nella schermata SmartScreen scegli **Ulteriori informazioni → Esegui comunque**.
 
 ### Requisiti
 
@@ -105,7 +117,7 @@ npm version minor
 git push --follow-tags
 ```
 
-Gli asset hanno nomi stabili (`CraftPilot-Setup-<versione>.exe`, `CraftPilot-<versione>-<arch>.dmg`) e la landing li risolve dall'API GitHub, quindi i link di download non vanno aggiornati a ogni versione.
+Gli asset hanno nomi stabili (`CraftPilot-Setup-<versione>.exe`, `CraftPilot-<versione>-universal.dmg`) e la landing li risolve dall'API GitHub, quindi i link di download non vanno aggiornati a ogni versione.
 
 ## Licenza
 

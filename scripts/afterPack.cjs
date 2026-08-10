@@ -16,6 +16,13 @@ const path = require("node:path");
 exports.default = async function afterPack(context) {
   if (context.electronPlatformName !== "darwin") return;
 
+  // A universal build packs x64 and arm64 into `<outDir>-<arch>-temp` first, lipos
+  // them together, and only then calls this hook again on the merged app.
+  // @electron/universal requires every non-binary file to be byte-identical across
+  // the two inputs, and signing them would give each a different
+  // _CodeSignature/CodeResources. Sign the merged bundle, never the halves.
+  if (context.appOutDir.endsWith("-temp")) return;
+
   const appName = `${context.packager.appInfo.productFilename}.app`;
   const appPath = path.join(context.appOutDir, appName);
 

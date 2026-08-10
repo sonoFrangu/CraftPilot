@@ -21,8 +21,12 @@ afterPack: scripts/afterPack.cjs
 mac:
   category: public.app-category.games
   target:
+    # A single universal binary instead of separate arm64/x64 downloads. Browsers
+    # on Apple Silicon still report "Intel Mac OS X" in their user agent, so no
+    # web page can reliably pick the right build — this removes the choice, and
+    # with it the risk of handing an M-series Mac an x86_64 app that needs Rosetta.
     - target: dmg
-      arch: [arm64, x64]
+      arch: [universal]
   icon: build-resources/icon.png
   # No Developer ID certificate is available, so the bundle is ad-hoc signed in
   # scripts/afterPack.cjs. That produces a *valid* signature (sealed resources),

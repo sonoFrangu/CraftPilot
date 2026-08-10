@@ -13,8 +13,14 @@ if (!app.requestSingleInstanceLock()) {
   app.quit();
 } else {
   app.on("second-instance", () => {
-    if (!mainWindow) return;
+    // On macOS closing the window keeps the app alive, so launching a second copy
+    // must reopen the dashboard rather than appear to do nothing.
+    if (!mainWindow || mainWindow.isDestroyed()) {
+      if (agent) createWindow(isDev ? DEV_URL : agent.url);
+      return;
+    }
     if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
     mainWindow.focus();
   });
   main();
