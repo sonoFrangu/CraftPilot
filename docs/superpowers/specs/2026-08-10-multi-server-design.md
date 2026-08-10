@@ -94,7 +94,7 @@ Il download del `.jar` resta qui: è una faccenda Minecraft, non di gestione car
 
 ### Regole con un server acceso
 
-Bloccate, con un messaggio che nomina il server in esecuzione:
+Bloccate, con un messaggio che nomina il server in esecuzione. Il blocco vale per **qualsiasi** server, non solo per quello acceso: la dashboard le presenta come non disponibili finché qualcosa gira, e un agent più permissivo renderebbe bugiarda l'interfaccia.
 
 - cambiare server attivo;
 - eliminare;

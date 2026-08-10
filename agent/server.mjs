@@ -60,12 +60,15 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   }
 
   /**
-   * Destructive work on a server's files while its JVM is writing to them
-   * corrupts the world, so those operations wait for it to be stopped.
+   * Reshaping servers while a JVM is writing to one of them corrupts the world,
+   * so those operations wait until nothing is running.
+   *
+   * The block covers every server, not just the running one: the dashboard
+   * presents them as unavailable while anything runs, and an agent that quietly
+   * allowed more would make one of the two a liar.
    */
-  async function refuseWhileRunning(id, action) {
+  async function refuseWhileRunning(action) {
     if (!minecraft || !runningServerId) return;
-    if (id && id !== runningServerId) return;
     const list = await registry.list();
     const name = list.find((item) => item.id === runningServerId)?.name || "Un server";
     throw new Error(`«${name}» è acceso: arrestalo prima di ${action}`);
@@ -258,7 +261,7 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   // is safe, which depends on whether a JVM is writing to them right now.
 
   async function switchServer(id) {
-    await refuseWhileRunning(null, "cambiare server");
+    await refuseWhileRunning("cambiare server");
     await registry.setActive(id);
     knownPlayers = new Map();
     addLog(`[CraftPilot] Server attivo: ${(await getConfig())?.name || id}`);
@@ -267,7 +270,7 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
 
   async function deleteServer(data) {
     const id = data.id || (await requireActive()).id;
-    await refuseWhileRunning(id, "eliminarlo");
+    await refuseWhileRunning("eliminarlo");
     const name = (await registry.list()).find((item) => item.id === id)?.name || id;
     if (id === runningServerId) stopTunnel();
     const result = await registry.remove(id, data);
@@ -279,7 +282,7 @@ export async function startAgent({ dataDir, staticDir = null, port = 0, host = "
   async function duplicateServer(data) {
     const id = data.id || (await requireActive()).id;
     // Copying a world while Minecraft writes to it produces a corrupt copy.
-    await refuseWhileRunning(id, "duplicarlo");
+    await refuseWhileRunning("duplicarlo");
     const copyId = await registry.duplicate(id, { includeWorld: Boolean(data.includeWorld) });
     addLog(`[CraftPilot] Server duplicato${data.includeWorld ? " con il mondo" : " senza il mondo"}.`);
     return copyId;
