@@ -1,6 +1,9 @@
-@import "tailwindcss";
-
 :root {
+  /* Previously injected by next/font; the stacks below keep the same roles
+     without downloading anything at build or run time. */
+  --font-geist-sans: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-geist-mono: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+
   --ink: #181a17;
   --muted: #747a70;
   --line: #e4e7df;
@@ -18,7 +21,7 @@
 
 * { box-sizing: border-box; }
 html, body { margin: 0; min-height: 100%; background: var(--paper); color: var(--ink); }
-body { font-family: Arial, Helvetica, sans-serif; }
+body { font-family: var(--font-geist-sans); }
 button, input, select { font: inherit; }
 button { color: inherit; }
 button:focus-visible, input:focus-visible, select:focus-visible { outline: 3px solid rgba(184,238,63,.45); outline-offset: 2px; }

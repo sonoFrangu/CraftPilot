@@ -1,5 +1,3 @@
-"use client";
-
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Activity, Archive, Ban, Box, Check, ChevronDown, CircleGauge,
@@ -13,7 +11,8 @@ import {
   Zap
 } from "lucide-react";
 
-const API = "http://127.0.0.1:4010/api";
+// Same origin as the agent that serves this bundle, so no host or port is hard-coded.
+const API = "/api";
 
 type Player = { name: string; online: boolean; operator: boolean; whitelisted: boolean; role: string; lastSeen?: string };
 type InventoryItem = { slot: number; id: string; count: number };
@@ -88,7 +87,6 @@ function uptime(ms: number) {
 
 function Skin({ name, size = 44 }: { name: string; size?: number }) {
   // Remote player skins are dynamic and do not benefit from build-time image optimization.
-  // eslint-disable-next-line @next/next/no-img-element
   return <img className="skin" style={{ width: size, height: size }} src={`https://mc-heads.net/avatar/${encodeURIComponent(name)}/${size}`} alt={`Skin di ${name}`} />;
 }
 
@@ -235,7 +233,6 @@ function Overview({ status, action, setPage }: { status: Status; action: (path: 
     <section className="server-hero">
       <div className="hero-pattern" />
       <div className="server-cube">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={serverImage} alt="Icona del server" />
       </div>
       <div className="hero-copy"><div className="hero-meta"><span className={cn("pill", status.running && "success")}><StatusDot online={status.running} />{status.running ? "ONLINE" : "OFFLINE"}</span><span>Paper {config.version}</span></div><h2>{config.name}</h2><button className="address" onClick={() => address ? navigator.clipboard.writeText(address) : setPage("network")}><Network /> {address || "Configura l’indirizzo pubblico"} {address ? <Copy /> : <span>→</span>}</button><AddressCredit owner={config.githubOwner} /></div>
@@ -455,11 +452,9 @@ function SettingsPage({ status, save, saveAssets }: { status: Status; save: (pat
   function saveIdentity() { save(form); saveAssets({ description, iconDataUrl: iconDataUrl || undefined }); }
   return <section className="page-section"><div className="section-heading"><div><p className="eyebrow">CONFIGURAZIONE</p><h2>Impostazioni</h2><p>Personalizza il server con anteprima immediata; le regole tecniche si applicano al riavvio.</p></div><button className="primary" onClick={saveIdentity}><Save /> Salva tutto</button></div>
     <div className="settings-grid"><article className="panel settings-panel profile-panel profile-editor"><div className="settings-title"><WandSparkles /><div><h3>Studio dell’identità</h3><p>Icona, messaggio breve e descrizione guidata</p></div><span className="studio-badge"><Sparkles /> LIVE</span></div><div className="profile-workspace"><div className="server-profile"><div className="server-icon-preview">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={iconDataUrl || serverImage} alt="Anteprima icona server" />
       </div><div><label className="field"><span>Carica l’icona del server</span><input type="file" accept="image/png,image/jpeg,image/webp" onChange={(e) => { const file = e.target.files?.[0]; if (!file) return; const reader = new FileReader(); reader.onload = () => setIconDataUrl(String(reader.result)); reader.readAsDataURL(file); }} /></label><small className="field-help">Viene convertita automaticamente nel formato Minecraft 64×64.</small></div></div><div className="preset-row">{presets.map((preset) => <button key={preset.name} onClick={() => { setForm({ ...form, motd: preset.motd }); setDescription(preset.description); }}><Sparkles /><span><b>{preset.name}</b><small>Applica stile</small></span></button>)}</div><div className="motd-field"><span>MOTD breve · appare nell’elenco server Minecraft</span><MotdEditor value={form.motd} setValue={(motd) => setForm({ ...form, motd })} /></div><div className="description-toolbar"><span>Inserisci rapidamente</span><button onClick={() => addSection("📜 Regole: rispetto, niente grief e buon divertimento.")}>Regole</button><button onClick={() => addSection("🎉 Eventi: ogni weekend con premi esclusivi.")}>Eventi</button><button onClick={() => addSection("💬 Discord: discord.gg/tuoserver")}>Discord</button><button onClick={() => addSection("🧭 Modalità: Survival • PvP • Economia")}>Modalità</button></div><label className="field full"><span>Descrizione estesa · racconta cosa rende unico il server</span><textarea rows={6} value={description} onChange={(e) => setDescription(e.target.value)} placeholder="Racconta ai giocatori cosa troveranno…" /><small className="editor-count">{description.length} caratteri · {description.split(/\s+/).filter(Boolean).length} parole</small></label>
       <div className="minecraft-preview"><div className="preview-head"><span>ANTEPRIMA LISTA SERVER</span><span><i /> {status.online}/{form.maxPlayers}</span></div><div className="preview-server"><div className="preview-icon">
-        {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src={iconDataUrl || serverImage} alt="" />
       </div><div><b>{form.name}</b><p><RenderMotd value={form.motd || "Il messaggio del tuo server"} /></p><small>{description.split(/\r?\n/)[0] || "Aggiungi una descrizione"}</small></div></div></div><button className="secondary save-identity" onClick={saveIdentity}><Save /> Salva identità del server</button></div></article><article className="panel settings-panel"><div className="settings-title"><Gamepad2 /><div><h3>Esperienza di gioco</h3><p>Regole e atmosfera del mondo</p></div></div><div className="form-grid"><label className="field full"><span>Nome server</span><input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} /></label><label className="field full"><span>Nome GitHub attribuzione</span><div className="input-with-icon"><Globe2 /><input value={form.githubOwner || "sonoFrangu"} onChange={(e) => setForm({ ...form, githubOwner: e.target.value.replace(/[^A-Za-z0-9-]/g, "") })} placeholder="sonoFrangu" /></div></label><label className="field"><span>Modalità</span><select value={form.gamemode} onChange={(e) => setForm({ ...form, gamemode: e.target.value })}><option value="survival">Survival</option><option value="creative">Creative</option><option value="adventure">Adventure</option></select></label><label className="field"><span>Difficoltà</span><select value={form.difficulty} onChange={(e) => setForm({ ...form, difficulty: e.target.value })}><option value="peaceful">Pacifica</option><option value="easy">Facile</option><option value="normal">Normale</option><option value="hard">Difficile</option></select></label></div><Toggle label="PvP" help="Permetti combattimenti tra giocatori" value={form.pvp} set={(v) => setForm({ ...form, pvp: v })} /><Toggle label="Whitelist" help="Accettare solo giocatori approvati" value={form.whitelist} set={(v) => setForm({ ...form, whitelist: v })} /><Toggle label="Modalità online" help="Verifica gli account con Mojang" value={form.onlineMode} set={(v) => setForm({ ...form, onlineMode: v })} /></article>
       <article className="panel settings-panel"><div className="settings-title"><Cpu /><div><h3>Prestazioni</h3><p>Risorse dedicate al processo Java</p></div></div><label className="field"><span>Memoria massima: <b>{form.memory} GB</b></span><input type="range" min="2" max="32" value={form.memory} onChange={(e) => setForm({ ...form, memory: Number(e.target.value) })} /></label><label className="field"><span>Giocatori massimi</span><input type="number" value={form.maxPlayers} onChange={(e) => setForm({ ...form, maxPlayers: Number(e.target.value) })} /></label><label className="field"><span>Distanza visuale: <b>{form.viewDistance} chunk</b></span><input type="range" min="3" max="24" value={form.viewDistance} onChange={(e) => setForm({ ...form, viewDistance: Number(e.target.value) })} /></label><label className="field"><span>Distanza simulazione: <b>{form.simulationDistance} chunk</b></span><input type="range" min="3" max="16" value={form.simulationDistance} onChange={(e) => setForm({ ...form, simulationDistance: Number(e.target.value) })} /></label><div className="runtime-info"><span><PlugZap /> Runtime</span><b>{status.java.version}</b><span><HardDrive /> Software</span><b className="capitalize">{form.software} {form.version}</b></div></article></div>
@@ -468,7 +463,7 @@ function SettingsPage({ status, save, saveAssets }: { status: Status; save: (pat
 
 function Toggle({ label, help, value, set }: { label: string; help: string; value: boolean; set: (v: boolean) => void }) { return <div className="toggle-row"><div><b>{label}</b><span>{help}</span></div><button className={cn("toggle", value && "on")} onClick={() => set(!value)}><i /></button></div>; }
 
-export default function Home() {
+export default function App() {
   const [status, setStatus] = useState<Status>(emptyStatus);
   const [page, setPage] = useState("overview");
   const [loading, setLoading] = useState(true);
@@ -498,7 +493,7 @@ export default function Home() {
   async function saveAssets(data: { description: string; iconDataUrl?: string }) { try { await api("/server-assets", { method: "POST", body: JSON.stringify(data) }); notify("Identità del server salvata"); refresh(); } catch (e) { notify(e instanceof Error ? e.message : "Salvataggio identità fallito", true); } }
 
   if (loading) return <div className="loading-screen"><div className="brand-mark"><Box /></div><LoaderCircle className="spin" /><p>Collegamento all’agente locale…</p></div>;
-  if (!status.connected) return <div className="offline-screen"><div className="brand-lockup"><div className="brand-mark"><Box /></div><span>CraftPilot</span></div><div className="offline-card"><span className="setup-icon"><PlugZap /></span><p className="eyebrow">AGENTE LOCALE OFFLINE</p><h1>Avvia CraftPilot per continuare.</h1><p>La dashboard è pronta, ma il componente che controlla Java non è attivo. Apri <b>Avvia CraftPilot.command</b> oppure esegui <b>npm run craftpilot</b>.</p><button className="primary" onClick={refresh}><RefreshCw /> Riprova collegamento</button></div></div>;
+  if (!status.connected) return <div className="offline-screen"><div className="brand-lockup"><div className="brand-mark"><Box /></div><span>CraftPilot</span></div><div className="offline-card"><span className="setup-icon"><PlugZap /></span><p className="eyebrow">AGENTE LOCALE OFFLINE</p><h1>Avvia CraftPilot per continuare.</h1><p>La dashboard è pronta, ma il componente che controlla Java non risponde. Riavvia CraftPilot; se il problema resta, controlla il registro dal menu <b>Aiuto</b>.</p><button className="primary" onClick={refresh}><RefreshCw /> Riprova collegamento</button></div></div>;
   if (!status.installed) return <Setup status={status} refresh={refresh} toast={notify} />;
 
   const current = navItems.find((item) => item.id === page)!;

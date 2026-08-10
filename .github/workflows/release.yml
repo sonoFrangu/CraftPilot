@@ -1,0 +1,87 @@
+name: Release
+
+# Every platform is packaged on its own runner. Cross-building was what shipped a
+# Windows installer full of macOS binaries, so this matrix is the guardrail.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run typecheck
+      - run: npm test
+
+  build:
+    needs: verify
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            platform: mac
+            artifacts: release/*.dmg
+          - os: windows-latest
+            platform: win
+            artifacts: |
+              release/*.exe
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+
+      - name: Package ${{ matrix.platform }}
+        run: npm run dist:${{ matrix.platform }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # No Developer ID certificate is configured, so electron-builder must not
+          # try to discover one; scripts/afterPack.cjs applies a valid ad-hoc signature.
+          CSC_IDENTITY_AUTO_DISCOVERY: false
+
+      - name: Verify the macOS signature
+        if: matrix.platform == 'mac'
+        run: |
+          for app in release/mac*/CraftPilot.app; do
+            echo "verifico $app"
+            codesign --verify --deep --strict "$app"
+          done
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: craftpilot-${{ matrix.platform }}
+          path: ${{ matrix.artifacts }}
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Publish the release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: artifacts/*
+          generate_release_notes: true
+          fail_on_unmatched_files: true

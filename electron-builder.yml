@@ -1,0 +1,60 @@
+appId: com.craftpilot.minecraft
+productName: CraftPilot
+copyright: Copyright © 2026 CraftPilot
+
+directories:
+  output: release
+  buildResources: build-resources
+
+# Everything the UI needs is bundled into dist/ by Vite and the agent has no
+# runtime dependencies, so no node_modules ship at all. That is what keeps the
+# installer at Electron size and makes the build platform-independent.
+files:
+  - dist/**
+  - electron/**
+  - agent/**
+  - package.json
+  - "!node_modules/**"
+
+afterPack: scripts/afterPack.cjs
+
+mac:
+  category: public.app-category.games
+  target:
+    - target: dmg
+      arch: [arm64, x64]
+  icon: build-resources/icon.png
+  # No Developer ID certificate is available, so the bundle is ad-hoc signed in
+  # scripts/afterPack.cjs. That produces a *valid* signature (sealed resources),
+  # which is what stops macOS from reporting the app as damaged.
+  identity: null
+  darkModeSupport: true
+
+dmg:
+  artifactName: CraftPilot-${version}-${arch}.dmg
+
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+  icon: build-resources/icon.png
+
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  artifactName: CraftPilot-Setup-${version}.exe
+  shortcutName: CraftPilot
+
+portable:
+  artifactName: CraftPilot-${version}-portable.exe
+
+linux:
+  target: [AppImage]
+  category: Game
+  icon: build-resources/icon.png
+
+appImage:
+  artifactName: CraftPilot-${version}-${arch}.AppImage
