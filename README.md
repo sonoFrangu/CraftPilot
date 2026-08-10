@@ -54,10 +54,13 @@ Il pacchetto distribuito contiene solo `dist/`, `agent/` ed `electron/`: **nessu
 
 Tutto resta nella cartella dati dell'app (menu **File → Apri cartella dati**):
 
-- `minecraft-data/server/` — mondo, configurazioni e JAR;
-- `minecraft-data/backups/` — copie create dalla dashboard;
-- `minecraft-data/instances/` — server archiviati;
-- `minecraft-data/craftpilot.json` — preferenze del pannello.
+- `minecraft-data/servers/<id>/server/` — mondo, configurazioni e JAR di un server;
+- `minecraft-data/servers/<id>/craftpilot.json` — la sua configurazione;
+- `minecraft-data/backups/<id>/` — le copie di quel server;
+- `minecraft-data/deleted-servers/` — server eliminati, recuperabili;
+- `minecraft-data/craftpilot.json` — quale server è selezionato, ordine e preferiti.
+
+Alla prima apertura della 1.0 la struttura precedente viene migrata da sola: i server si spostano con una singola operazione atomica, la migrazione riprende da dove era rimasta se viene interrotta, e nessun dato viene mai cancellato.
 
 ## Funzioni
 
@@ -72,7 +75,7 @@ Tutto resta nella cartella dati dell'app (menu **File → Apri cartella dati**):
 - editor MOTD con anteprima live e icona del server sostituibile;
 - backup locali di mondo e configurazioni;
 - console in tempo reale, registro dell'app da **Aiuto → Apri registro** e schermata di errore leggibile se la dashboard va in crash;
-- più istanze, con archiviazione ed eliminazione a doppia conferma.
+- più server, ognuno nella propria cartella: crea, duplica (con o senza il mondo), rinomina, importa una cartella esistente, riordina, segna i preferiti ed elimina con doppia conferma. Un solo server acceso alla volta.
 
 ## Indirizzo personalizzato
 

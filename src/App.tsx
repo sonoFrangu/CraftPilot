@@ -24,7 +24,14 @@ type InventoryItem = { slot: number; id: string; count: number };
 type PlayerInspection = { name: string; health: number; maxHealth: number; hunger: number; maxHunger: number; xpLevel: number; inventory: InventoryItem[] };
 type Plugin = { file: string; name: string; sizeMb: number; modifiedAt: string; enabled: boolean };
 type MarketplacePlugin = { id: number; owner: string; slug: string; name: string; description: string; downloads: number; stars: number; url: string };
-type ServerInstance = { id: string; name: string; version: string; software: string; active: boolean; updatedAt: string };
+type ServerInstance = { id: string; name: string; version: string; software: string; installed: boolean; favourite: boolean; active: boolean; updatedAt: string };
+
+declare global {
+  interface Window {
+    // Exposed by electron/preload.cjs; absent when the dashboard runs in a browser.
+    craftpilot?: { chooseFolder: () => Promise<string | null> };
+  }
+}
 type ServerFile = { name: string; path: string; type: "directory" | "file"; size: number; modifiedAt: string };
 type LogLine = { id: number; time: string; stream: string; line: string };
 type Config = {
@@ -142,7 +149,7 @@ function MotdEditor({ value, setValue }: { value: string; setValue: (value: stri
   return <div className="motd-editor"><div className="motd-tools"><span><Palette /> Colore</span>{motdColors.map(([label, code, color]) => <button key={code} type="button" title={label} aria-label={`Colore ${label}`} style={{ "--motd-color": color } as React.CSSProperties} onClick={() => insert(code)} />)}<i /><button type="button" className="format-tool" title="Grassetto" onClick={() => insert("§l")}><Bold /></button><button type="button" className="format-tool" title="Corsivo" onClick={() => insert("§o")}><Italic /></button><button type="button" className="format-tool reset" title="Azzera formattazione" onClick={() => insert("§r")}><Eraser /></button></div><input ref={input} value={value} maxLength={120} onChange={(event) => setValue(event.target.value)} placeholder="Scrivi il messaggio e scegli i colori" /><div className="motd-live"><span>ANTEPRIMA</span><p><RenderMotd value={value || "Il messaggio del tuo server"} /></p></div><small>I pulsanti applicano i colori Minecraft nel punto in cui si trova il cursore.</small></div>;
 }
 
-function Setup({ status, refresh, toast }: { status: Status; refresh: () => void; toast: (message: string, error?: boolean) => void }) {
+function Setup({ status, refresh, toast, onDone, onCancel }: { status: Status; refresh: () => void; toast: (message: string, error?: boolean) => void; onDone: () => void; onCancel?: () => void }) {
   const [versions, setVersions] = useState<{ id: string }[]>([]);
   const [existingServers, setExistingServers] = useState<ServerInstance[]>([]);
   const [step, setStep] = useState(1);
@@ -163,7 +170,7 @@ function Setup({ status, refresh, toast }: { status: Status; refresh: () => void
 
   async function switchExisting(id: string) {
     setBusy(true);
-    try { await api("/servers/switch", { method: "POST", body: JSON.stringify({ id }) }); toast("Server ripristinato"); refresh(); }
+    try { await api("/servers/switch", { method: "POST", body: JSON.stringify({ id }) }); toast("Server ripristinato"); onDone(); refresh(); }
     catch (error) { toast(error instanceof Error ? error.message : "Cambio server non riuscito", true); }
     finally { setBusy(false); }
   }
@@ -173,6 +180,7 @@ function Setup({ status, refresh, toast }: { status: Status; refresh: () => void
     try {
       await api("/install", { method: "POST", body: JSON.stringify(form) });
       toast("Server installato. Il tuo mondo è pronto!");
+      onDone();
       refresh();
     } catch (error) { toast(error instanceof Error ? error.message : "Installazione fallita", true); }
     finally { setBusy(false); }
@@ -224,6 +232,7 @@ function Setup({ status, refresh, toast }: { status: Status; refresh: () => void
         <div className="button-row"><button className="secondary" disabled={busy} onClick={() => setStep(2)}>Indietro</button><button className="primary" disabled={!form.acceptEula || busy} onClick={install}>{busy ? <><LoaderCircle className="spin" /> Installazione…</> : <><Download /> Installa il server</>}</button></div>
       </>}
     </section>
+    {onCancel && <button className="setup-cancel" onClick={onCancel}>← Torna ai server</button>}
     <p className="setup-foot">I dati restano sul tuo computer · Nessun account richiesto</p>
   </main>;
 }
@@ -382,32 +391,56 @@ function fileSize(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
 }
 
-function ServersPage({ status, toast, refresh }: { status: Status; toast: (message: string, error?: boolean) => void; refresh: () => void }) {
+function ServersPage({ status, toast, refresh, onCreate }: { status: Status; toast: (message: string, error?: boolean) => void; refresh: () => void; onCreate: () => void }) {
   const [servers, setServers] = useState<ServerInstance[]>([]);
   const [files, setFiles] = useState<ServerFile[]>([]);
   const [folderPath, setFolderPath] = useState("");
   const [busy, setBusy] = useState("");
-  const [deleteStep, setDeleteStep] = useState(0);
-  const [deleteName, setDeleteName] = useState("");
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [renaming, setRenaming] = useState<{ id: string; name: string } | null>(null);
+  const [duplicating, setDuplicating] = useState<ServerInstance | null>(null);
+  const [deleting, setDeleting] = useState<{ server: ServerInstance; step: number; typed: string } | null>(null);
 
   const load = useCallback(async () => {
     try {
-      const [serverResult, fileResult] = await Promise.all([api<{ servers: ServerInstance[] }>("/servers"), api<{ items: ServerFile[] }>(`/files?path=${encodeURIComponent(folderPath)}`)]);
+      const [serverResult, fileResult] = await Promise.all([
+        api<{ servers: ServerInstance[] }>("/servers"),
+        api<{ items: ServerFile[] }>(`/files?path=${encodeURIComponent(folderPath)}`).catch(() => ({ items: [] })),
+      ]);
       setServers(serverResult.servers);
       setFiles(fileResult.items);
-    } catch (error) { toast(error instanceof Error ? error.message : "Impossibile leggere i file del server", true); }
+    } catch (error) { toast(error instanceof Error ? error.message : "Impossibile leggere i server", true); }
   }, [folderPath, toast]);
 
   useEffect(() => { const timer = setTimeout(load, 0); return () => clearTimeout(timer); }, [load]);
 
-  async function serverAction(action: "new" | "switch", id = "") {
-    setBusy(action + id);
+  /** Every row action funnels through here so failures always reach the user. */
+  async function run(key: string, work: () => Promise<unknown>, done: string) {
+    setBusy(key);
     try {
-      await api(action === "new" ? "/servers/new" : "/servers/switch", { method: "POST", body: JSON.stringify(id ? { id } : {}) });
-      toast(action === "new" ? "Spazio pronto per il nuovo server" : "Server attivo cambiato");
+      await work();
+      toast(done);
+      await load();
       refresh();
-    } catch (error) { toast(error instanceof Error ? error.message : "Operazione server non riuscita", true); }
-    finally { setBusy(""); }
+    } catch (error) { toast(error instanceof Error ? error.message : "Operazione non riuscita", true); }
+    finally { setBusy(""); setMenuFor(null); }
+  }
+
+  async function importServer() {
+    const chooser = window.craftpilot?.chooseFolder;
+    if (!chooser) { toast("La scelta della cartella è disponibile solo nell’app desktop", true); return; }
+    const folder = await chooser();
+    if (!folder) return;
+    await run("import", () => api("/servers/import", { method: "POST", body: JSON.stringify({ path: folder }) }), "Server importato");
+  }
+
+  async function move(id: string, direction: -1 | 1) {
+    const ids = servers.map((item) => item.id);
+    const from = ids.indexOf(id);
+    const to = from + direction;
+    if (to < 0 || to >= ids.length) return;
+    [ids[from], ids[to]] = [ids[to], ids[from]];
+    await run(`move${id}`, () => api("/servers/reorder", { method: "POST", body: JSON.stringify({ ids }) }), "Ordine aggiornato");
   }
 
   async function openFolder() {
@@ -415,26 +448,134 @@ function ServersPage({ status, toast, refresh }: { status: Status; toast: (messa
     catch (error) { toast(error instanceof Error ? error.message : "Impossibile aprire la cartella", true); }
   }
 
-  async function deleteServer() {
-    setBusy("delete");
-    try {
-      await api("/server/delete", { method: "POST", body: JSON.stringify({ code: "ELIMINA", confirmation: deleteName }) });
-      toast("Server spostato nell’archivio eliminati");
-      setDeleteStep(0);
-      refresh();
-    } catch (error) { toast(error instanceof Error ? error.message : "Eliminazione non riuscita", true); }
-    finally { setBusy(""); }
-  }
-
   const crumbs = folderPath ? folderPath.split("/") : [];
-  return <section className="page-section"><div className="section-heading"><div><p className="eyebrow">MONDI E ARCHIVI</p><h2>Server e file</h2><p>Crea più server, passa da un mondo all’altro e raggiungi i file senza usare il terminale.</p></div><button className="primary" disabled={status.running || Boolean(busy)} onClick={() => serverAction("new")}><Plus /> Nuovo server</button></div>
-    {status.running && <div className="warning server-warning"><StopCircle /><span><b>Server acceso</b><small>Arrestalo prima di cambiare istanza o eliminarla. I file restano comunque consultabili.</small></span></div>}
-    <div className="instance-grid">{servers.map((server) => <article className={cn("instance-card", server.active && "active")} key={server.id}><div className="instance-orb"><ServerCog /></div><div><span>{server.active ? "ATTIVO ORA" : "SALVATO"}</span><h3>{server.name}</h3><p>{server.software} {server.version}</p></div>{server.active ? <span className="active-check"><Check /> In uso</span> : <button className="secondary" disabled={status.running || Boolean(busy)} onClick={() => serverAction("switch", server.id)}>{busy === `switch${server.id}` ? <LoaderCircle className="spin" /> : <Play />} Apri</button>}</article>)}</div>
-    <article className="panel file-browser"><div className="file-browser-head"><div><p className="eyebrow">FILE DEL SERVER ATTIVO</p><div className="breadcrumbs"><button onClick={() => setFolderPath("")}><Folder /> server</button>{crumbs.map((crumb, index) => <span key={`${crumb}-${index}`}><ChevronDown /><button onClick={() => setFolderPath(crumbs.slice(0, index + 1).join("/"))}>{crumb}</button></span>)}</div></div><button className="secondary" onClick={openFolder}><FolderOpen /> Apri nel sistema</button></div><div className="file-table"><div className="file-table-header"><span>Nome</span><span>Dimensione</span><span>Modificato</span></div>{files.map((file) => <button className="file-row" key={file.path} onClick={() => file.type === "directory" ? setFolderPath(file.path) : openFolder()}><span className={cn("file-kind", file.type === "directory" && "folder")}>{file.type === "directory" ? <Folder /> : <FileText />}</span><b>{file.name}</b><span>{file.type === "directory" ? "Cartella" : fileSize(file.size)}</span><time>{new Date(file.modifiedAt).toLocaleString("it-IT", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</time><span>›</span></button>)}{!files.length && <div className="empty-state compact"><FolderOpen /><h3>Cartella vuota</h3><p>I file compariranno qui dopo l’installazione o il primo avvio.</p></div>}</div></article>
-    <article className="danger-zone"><div><Trash2 /><span><b>Elimina il server attivo</b><small>Il mondo viene tolto dall’app e spostato in un archivio locale recuperabile.</small></span></div><button disabled={status.running} onClick={() => setDeleteStep(1)}>Elimina server…</button></article>
-    {deleteStep > 0 && <div className="modal-scrim"><div className="confirm-modal">{deleteStep === 1 ? <><span className="danger-orb"><Trash2 /></span><p className="eyebrow">PRIMA CONFERMA</p><h3>Vuoi rimuovere “{status.config?.name}”?</h3><p>Mondo, plugin, whitelist e configurazioni verranno spostati nell’archivio eliminati. Il server deve essere spento.</p><div className="button-row"><button className="secondary" onClick={() => setDeleteStep(0)}>Annulla</button><button className="danger-button" onClick={() => setDeleteStep(2)}>Sì, continua</button></div></> : <><span className="danger-orb"><Shield /></span><p className="eyebrow">SECONDA CONFERMA</p><h3>Scrivi il nome esatto del server</h3><p>Digita <b>{status.config?.name}</b> per confermare definitivamente.</p><label className="field"><span>Nome del server</span><input autoFocus value={deleteName} onChange={(event) => setDeleteName(event.target.value)} /></label><div className="button-row"><button className="secondary" onClick={() => setDeleteStep(1)}>Indietro</button><button className="danger-button" disabled={deleteName !== status.config?.name || busy === "delete"} onClick={deleteServer}>{busy === "delete" ? <LoaderCircle className="spin" /> : <Trash2 />} Elimina</button></div></>}</div></div>}
+
+  return <section className="page-section">
+    <div className="section-heading">
+      <div><p className="eyebrow">I TUOI MONDI</p><h2>Server</h2><p>Ogni server vive nella sua cartella. Passare dall’uno all’altro è immediato e non sposta nessun file.</p></div>
+      <div className="heading-actions">
+        <button className="secondary" disabled={Boolean(busy)} onClick={importServer}>{busy === "import" ? <LoaderCircle className="spin" /> : <PackageOpen />} Importa</button>
+        <button className="primary" disabled={status.running} onClick={onCreate}><Plus /> Nuovo server</button>
+      </div>
+    </div>
+
+    {status.running && <div className="warning server-warning"><StopCircle /><span><b>Un server è acceso</b><small>Puoi rinominare e riordinare liberamente. Per cambiare server, duplicarlo o eliminarlo, arrestalo prima.</small></span></div>}
+
+    <div className="server-rows">
+      {servers.map((server, index) => <article className={cn("server-row", server.active && "active")} key={server.id}>
+        <button className={cn("star-button", server.favourite && "on")} title={server.favourite ? "Togli dai preferiti" : "Aggiungi ai preferiti"} disabled={busy === `fav${server.id}`}
+          onClick={() => run(`fav${server.id}`, () => api("/servers/favourite", { method: "POST", body: JSON.stringify({ id: server.id, value: !server.favourite }) }), server.favourite ? "Rimosso dai preferiti" : "Aggiunto ai preferiti")}>
+          <Star />
+        </button>
+
+        <div className="server-orb"><ServerCog /></div>
+
+        <div className="server-identity">
+          <b>{server.name}</b>
+          <small className="capitalize">{server.software} {server.version}{server.installed ? "" : " · non installato"}</small>
+        </div>
+
+        <div className="server-state">
+          {server.active && status.running
+            ? <span className="pill success"><StatusDot online /> ACCESO</span>
+            : server.active ? <span className="pill"><Check /> SELEZIONATO</span> : null}
+        </div>
+
+        <div className="row-order">
+          <button title="Sposta su" disabled={index === 0 || Boolean(busy)} onClick={() => move(server.id, -1)}>↑</button>
+          <button title="Sposta giù" disabled={index === servers.length - 1 || Boolean(busy)} onClick={() => move(server.id, 1)}>↓</button>
+        </div>
+
+        {!server.active && <button className="secondary" disabled={status.running || Boolean(busy)}
+          onClick={() => run(`open${server.id}`, () => api("/servers/switch", { method: "POST", body: JSON.stringify({ id: server.id }) }), `«${server.name}» selezionato`)}>
+          {busy === `open${server.id}` ? <LoaderCircle className="spin" /> : <Play />} Apri
+        </button>}
+
+        <div className="row-menu">
+          <button className="icon-button" title="Altre azioni" onClick={() => setMenuFor(menuFor === server.id ? null : server.id)}><MoreHorizontal /></button>
+          {menuFor === server.id && <div className="row-menu-panel">
+            <button onClick={() => { setRenaming({ id: server.id, name: server.name }); setMenuFor(null); }}><WandSparkles /> Rinomina</button>
+            <button disabled={status.running} onClick={() => { setDuplicating(server); setMenuFor(null); }}><Copy /> Duplica</button>
+            <button className="danger-text" disabled={status.running} onClick={() => { setDeleting({ server, step: 1, typed: "" }); setMenuFor(null); }}><Trash2 /> Elimina</button>
+          </div>}
+        </div>
+      </article>)}
+
+      {!servers.length && <div className="empty-state"><ServerCog /><h3>Nessun server</h3><p>Creane uno nuovo o importa una cartella che hai già.</p></div>}
+    </div>
+
+    <article className="panel file-browser">
+      <div className="file-browser-head">
+        <div><p className="eyebrow">FILE DEL SERVER SELEZIONATO</p><div className="breadcrumbs"><button onClick={() => setFolderPath("")}><Folder /> server</button>{crumbs.map((crumb, index) => <span key={`${crumb}-${index}`}><ChevronDown /><button onClick={() => setFolderPath(crumbs.slice(0, index + 1).join("/"))}>{crumb}</button></span>)}</div></div>
+        <button className="secondary" onClick={openFolder}><FolderOpen /> Apri nel sistema</button>
+      </div>
+      <div className="file-table">
+        <div className="file-table-header"><span>Nome</span><span>Dimensione</span><span>Modificato</span></div>
+        {files.map((file) => <button className="file-row" key={file.path} onClick={() => file.type === "directory" ? setFolderPath(file.path) : openFolder()}>
+          <span className={cn("file-kind", file.type === "directory" && "folder")}>{file.type === "directory" ? <Folder /> : <FileText />}</span>
+          <b>{file.name}</b>
+          <span>{file.type === "directory" ? "Cartella" : fileSize(file.size)}</span>
+          <time>{new Date(file.modifiedAt).toLocaleString("it-IT", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" })}</time>
+          <span>›</span>
+        </button>)}
+        {!files.length && <div className="empty-state compact"><FolderOpen /><h3>Cartella vuota</h3><p>I file compariranno dopo l’installazione o il primo avvio.</p></div>}
+      </div>
+    </article>
+
+    {renaming && <div className="modal-scrim"><div className="confirm-modal">
+      <span className="setup-icon"><WandSparkles /></span>
+      <p className="eyebrow">RINOMINA</p><h3>Come vuoi chiamarlo?</h3>
+      <p>Cambia solo il nome mostrato: la cartella e i backup restano dove sono.</p>
+      <label className="field"><span>Nome del server</span><input autoFocus value={renaming.name} maxLength={60} onChange={(event) => setRenaming({ ...renaming, name: event.target.value })} /></label>
+      <div className="button-row">
+        <button className="secondary" onClick={() => setRenaming(null)}>Annulla</button>
+        <button className="primary" disabled={!renaming.name.trim() || busy === "rename"}
+          onClick={() => { const next = renaming; setRenaming(null); run("rename", () => api("/servers/rename", { method: "POST", body: JSON.stringify({ id: next.id, name: next.name }) }), "Nome aggiornato"); }}>
+          <Save /> Salva
+        </button>
+      </div>
+    </div></div>}
+
+    {duplicating && <div className="modal-scrim"><div className="confirm-modal">
+      <span className="setup-icon"><Copy /></span>
+      <p className="eyebrow">DUPLICA</p><h3>Copiare anche il mondo?</h3>
+      <p>Senza il mondo ottieni un server identico per configurazione e plugin, ma con una mappa nuova. È quello che serve quasi sempre.</p>
+      <div className="button-row">
+        <button className="secondary" onClick={() => setDuplicating(null)}>Annulla</button>
+        <button className="secondary" disabled={Boolean(busy)}
+          onClick={() => { const source = duplicating; setDuplicating(null); run("dup", () => api("/servers/duplicate", { method: "POST", body: JSON.stringify({ id: source.id, includeWorld: true }) }), "Duplicato con il mondo"); }}>
+          Con il mondo
+        </button>
+        <button className="primary" disabled={Boolean(busy)}
+          onClick={() => { const source = duplicating; setDuplicating(null); run("dup", () => api("/servers/duplicate", { method: "POST", body: JSON.stringify({ id: source.id, includeWorld: false }) }), "Duplicato senza il mondo"); }}>
+          Senza il mondo
+        </button>
+      </div>
+    </div></div>}
+
+    {deleting && <div className="modal-scrim"><div className="confirm-modal">
+      {deleting.step === 1 ? <>
+        <span className="danger-orb"><Trash2 /></span>
+        <p className="eyebrow">PRIMA CONFERMA</p><h3>Vuoi rimuovere “{deleting.server.name}”?</h3>
+        <p>Mondo, plugin, whitelist e configurazioni vengono spostati in un archivio locale recuperabile.</p>
+        <div className="button-row"><button className="secondary" onClick={() => setDeleting(null)}>Annulla</button><button className="danger-button" onClick={() => setDeleting({ ...deleting, step: 2 })}>Sì, continua</button></div>
+      </> : <>
+        <span className="danger-orb"><Shield /></span>
+        <p className="eyebrow">SECONDA CONFERMA</p><h3>Scrivi il nome esatto</h3>
+        <p>Digita <b>{deleting.server.name}</b> per confermare.</p>
+        <label className="field"><span>Nome del server</span><input autoFocus value={deleting.typed} onChange={(event) => setDeleting({ ...deleting, typed: event.target.value })} /></label>
+        <div className="button-row">
+          <button className="secondary" onClick={() => setDeleting({ ...deleting, step: 1 })}>Indietro</button>
+          <button className="danger-button" disabled={deleting.typed !== deleting.server.name || busy === "delete"}
+            onClick={() => { const target = deleting.server; setDeleting(null); run("delete", () => api("/server/delete", { method: "POST", body: JSON.stringify({ id: target.id, code: "ELIMINA", confirmation: target.name }) }), "Server spostato nell’archivio"); }}>
+            {busy === "delete" ? <LoaderCircle className="spin" /> : <Trash2 />} Elimina
+          </button>
+        </div>
+      </>}
+    </div></div>}
   </section>;
 }
+
 
 function BackupsPage({ status, action }: { status: Status; action: (path: string) => void }) {
   return <section className="page-section"><div className="section-heading"><div><p className="eyebrow">SICUREZZA DEL MONDO</p><h2>Backup</h2><p>Crea copie locali di mondi, configurazioni e giocatori.</p></div><button className="primary" onClick={() => action("/backup")}><Archive /> Crea backup ora</button></div>
@@ -473,6 +614,7 @@ export default function App() {
   const [page, setPage] = useState("overview");
   const [loading, setLoading] = useState(true);
   const [sidebar, setSidebar] = useState(false);
+  const [creating, setCreating] = useState(false);
   const [connection, setConnection] = useState<Connection>("connecting");
   const [toast, setToast] = useState<{ message: string; error?: boolean } | null>(null);
 
@@ -543,7 +685,10 @@ export default function App() {
 
   if (loading) return <div className="loading-screen"><div className="brand-mark"><Box /></div><LoaderCircle className="spin" /><p>Collegamento all’agente locale…</p></div>;
   if (!status.connected) return <div className="offline-screen"><div className="brand-lockup"><div className="brand-mark"><Box /></div><span>CraftPilot</span></div><div className="offline-card"><span className="setup-icon"><PlugZap /></span><p className="eyebrow">AGENTE LOCALE OFFLINE</p><h1>Avvia CraftPilot per continuare.</h1><p>La dashboard è pronta, ma il componente che controlla Java non risponde. Riavvia CraftPilot; se il problema resta, controlla il registro dal menu <b>Aiuto</b>.</p><button className="primary" onClick={refresh}><RefreshCw /> Riprova collegamento</button></div></div>;
-  if (!status.installed) return <Setup status={status} refresh={refresh} toast={notify} />;
+  // The wizard is both the empty state and the "new server" flow.
+  if (!status.installed || creating) {
+    return <Setup status={status} refresh={refresh} toast={notify} onDone={() => setCreating(false)} onCancel={status.installed ? () => setCreating(false) : undefined} />;
+  }
 
   const current = navItems.find((item) => item.id === page)!;
   return <div className="app-shell">
@@ -553,7 +698,7 @@ export default function App() {
       <div className="sidebar-foot"><ShieldCheck /><span><b>Tutto in locale</b><small>I dati restano qui</small></span></div>
     </aside>
     <div className="main-area"><header className="topbar"><button className="menu-button" onClick={() => setSidebar(true)}><Menu /></button><div><current.icon /><span>{current.label}</span></div><div className="top-actions"><span className="java-badge"><Check /> {status.java.version.split(" ").slice(0, 3).join(" ")}</span><button className="icon-button" onClick={refresh}><RefreshCw /></button><div className="local-user"><span>MP</span><div><b>Amministratore</b><small>Accesso locale</small></div><ChevronDown /></div></div></header>
-      <main className="content">{page === "overview" && <Overview status={status} action={action} setPage={setPage} />}{page === "players" && <PlayersPage status={status} playerAction={playerAction} toast={notify} />}{page === "plugins" && <PluginsPage status={status} toast={notify} />}{page === "console" && <ConsolePage status={status} sendCommand={sendCommand} />}{page === "network" && <NetworkPage status={status} save={save} toast={notify} />}{page === "servers" && <ServersPage status={status} toast={notify} refresh={refresh} />}{page === "backups" && <BackupsPage status={status} action={action} />}{page === "settings" && <SettingsPage status={status} save={save} saveAssets={saveAssets} />}</main>
+      <main className="content">{page === "overview" && <Overview status={status} action={action} setPage={setPage} />}{page === "players" && <PlayersPage status={status} playerAction={playerAction} toast={notify} />}{page === "plugins" && <PluginsPage status={status} toast={notify} />}{page === "console" && <ConsolePage status={status} sendCommand={sendCommand} />}{page === "network" && <NetworkPage status={status} save={save} toast={notify} />}{page === "servers" && <ServersPage status={status} toast={notify} refresh={refresh} onCreate={() => setCreating(true)} />}{page === "backups" && <BackupsPage status={status} action={action} />}{page === "settings" && <SettingsPage status={status} save={save} saveAssets={saveAssets} />}</main>
     </div>
     {sidebar && <button className="scrim" onClick={() => setSidebar(false)} aria-label="Chiudi menu" />}
     {connection === "lost" && status.connected && <div className="reconnect-banner"><LoaderCircle className="spin" /> Collegamento in tempo reale interrotto · riconnessione in corso</div>}
